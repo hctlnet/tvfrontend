@@ -46,7 +46,7 @@
     if (!s) {
       var a = nGet.call(el, 'src');
       s = el.__tvf = { id: ++M.seq, src: a ? abs(a) : '', paused: true, time: 0, dur: NaN, ended: false, ready: 0,
-                       err: null, rate: 1, vol: 1, muted: nHas.call(el, 'muted'), seeking: false, started: false,
+                       err: null, vol: 1, muted: nHas.call(el, 'muted'), seeking: false, started: false,
                        text: trackList(), audio: trackList() };
       M.els[s.id] = el;
     }
@@ -253,7 +253,7 @@
   prop(P, 'readyState', function () { return st(this).ready; });
   prop(P, 'networkState', function () { return st(this).src ? 2 : 0; });
   prop(P, 'error', function () { return st(this).err; });
-  prop(P, 'playbackRate', function () { return st(this).rate; }, function (v) { st(this).rate = Number(v) || 1; });
+  prop(P, 'playbackRate', function () { return 1; }, function () {});   // LG's player only knows normal speed
   prop(P, 'defaultPlaybackRate', function () { return 1; }, function () {});
   prop(P, 'volume', function () { return st(this).vol; }, function (v) { st(this).vol = Number(v); fire(this, 'volumechange'); });
   prop(P, 'muted', function () { return st(this).muted; }, function (v) { st(this).muted = !!v; fire(this, 'volumechange'); });

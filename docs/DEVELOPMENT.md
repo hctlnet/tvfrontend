@@ -456,7 +456,10 @@ pipeline, `hbbmedia.c`). The picture size for the exported video window then com
 from that pipeline's VIDEO_INFO, not from the last live picture. The decoder can only start at
 a keyframe: for a seek to a picture between two of them it gets the keyframe before it and decodes up
 to that picture without showing anything (`ptsToDecode`). What it has taken but not shown yet stays in
-memory, so that a page can replace the buffered video alone (another quality) without losing sound. An
+memory, so that a page can replace the buffered video alone (another quality) without losing sound.
+While a page is paused, WebKit hands out no data, not even after a seek; the old picture then stays on
+the screen until the page plays again. A/V objects offer the speeds 0.5, 1, 1.5, 2 and 4 if the TV's
+media library has `SetPlayRate`; for any other value the page gets the closest one (`polyfill.js`). An
 app that is only preloaded does not get the decoder; the live picture keeps it. `WEBMEDIACT LIVE|none` sets
 the `contentsType` of these pipelines. Test bench without a TV: `tools/webmedia-test`
 (media server with an emulated decoder, run against WebKit under qemu).

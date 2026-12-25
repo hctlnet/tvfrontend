@@ -172,6 +172,7 @@ bool smp_api_push_eos(smp_api *a) {
 
 bool smp_api_flush(smp_api *a) { (void) a; return false; }
 bool smp_api_set_time_to_decode(smp_api *a, const char *p) { (void) a; (void) p; return false; }
+bool smp_api_has_rates(void) { return true; }
 bool smp_api_set_rate(smp_api *a, double rate) {
     if (!(rate > 0)) return false;
     pthread_mutex_lock(&a->lock);

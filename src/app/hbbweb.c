@@ -12,6 +12,7 @@
 #include "relay.h"
 #include "sidedata.h"
 #include "ui_sdl.h"
+#include "webmedia.h"
 #include "webr.h"
 
 #include <SDL.h>
@@ -277,6 +278,11 @@ static char *user_script(void) {
      * after a PlayReady initiator of the DRM agent (drm.js) - only LG's pipeline
      * with the DRM client (hbbmedia.c) can handle those */
     if (g_native) cJSON_AddTrueToObject(fwd, "selective");
+    /* the speeds of A/V objects: polyfill.js takes the closest one */
+    if (g_native && webmedia_has_rates()) {
+        static const double speeds[] = {0.5, 1, 1.5, 2, 4};
+        cJSON_AddItemToObject(fwd, "speeds", cJSON_CreateDoubleArray(speeds, sizeof(speeds) / sizeof(speeds[0])));
+    }
     /* HEVC/UHD in the capabilities on a UHD panel: WebKit's sinks and LG's own
      * pipeline (media.js, webOS 4) both decode HEVC up to 2160p */
     if (cfg.uhd) cJSON_AddTrueToObject(fwd, "uhd");

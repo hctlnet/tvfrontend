@@ -591,11 +591,30 @@
     }
   }
 
+  // Makes the picture run at the speed closest to the one asked for (OIPF DAE 7.14.1) and
+  // returns it: __HBBTV_FWD.speeds are those the TV's decoder can play at. LG's own player
+  // (media.js) only knows normal speed and ignores any other value.
+  var SPEEDS = (FWD && window.__HBBTV_FWD.speeds) || [1];
+  function setRate(v, speed) {
+    var best = SPEEDS[0], i;
+    for (i = 1; i < SPEEDS.length; i++) {
+      if (Math.abs(SPEEDS[i] - speed) < Math.abs(best - speed)) best = SPEEDS[i];
+    }
+    v.defaultPlaybackRate = best;   // it has to survive the loading of the source
+    v.playbackRate = best;
+    return v.playbackRate;
+  }
+
+  // Every call is answered by PlaySpeedChanged with the resulting speed, whether it has
+  // changed or not (TS 102 796, table A.1)
   function avPlay(el, speed) {
     adopt(el);   // innerHTML + immediate play(): the observer would come too late
     var a = av(el), v;
     speed = speed === undefined ? 1 : Number(speed);
-    if (!a.url || isNaN(speed) || speed < 0) return false;   // no rewind
+    if (!a.url || isNaN(speed) || speed < 0) {   // no rewind
+      fire(el, 'PlaySpeedChanged', 'speed', a.speed);
+      return false;
+    }
     v = ensureVideo(el);
     if (!a.loaded || a.state === 0 || a.state === 6) {
       a.speed = speed;
@@ -605,15 +624,12 @@
     } else if (a.state === 5) {
       v.currentTime = 0;
     }
-    if (a.speed !== speed) {
-      a.speed = speed;
-      fire(el, 'PlaySpeedChanged', 'speed', speed);
-    }
+    a.speed = speed === 0 ? 0 : setRate(v, speed);
+    fire(el, 'PlaySpeedChanged', 'speed', a.speed);
     if (speed === 0) {
       v.pause();
       if (a.state === 1 || a.state === 4) setState(el, 2);
     } else {
-      v.playbackRate = Math.min(speed, 4);
       if (!a.dash && v.hasAttribute('src')) {
         var p = v.play();
         if (p && p.catch) p.catch(function () { /* the 'error' event reports it */ });

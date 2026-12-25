@@ -445,6 +445,10 @@ bool smp_api_set_time_to_decode(smp_api *a, const char *payload) {
     return opt().set_time_to_decode(a->inner, payload);
 }
 
+static bool g_rate_refused; /* atomic */
+
+bool smp_api_has_rates(void) { return opt().set_play_rate && !__atomic_load_n(&g_rate_refused, __ATOMIC_RELAXED); }
+
 bool smp_api_set_rate(smp_api *a, double rate) {
     if (!opt().set_play_rate || !(rate > 0)) return false;
     /* in hundredths, without the locale's decimal separator */
@@ -453,6 +457,7 @@ bool smp_api_set_rate(smp_api *a, double rate) {
     std::snprintf(payload, sizeof(payload), "{\"playRate\":%d.%02d,\"audioOutput\":true}", r / 100, r % 100);
     bool ok = opt().set_play_rate(a->inner, payload);
     mt_log("[smp] SetPlayRate(%s) -> %s", payload, ok ? "ok" : "rejected");
+    if (!ok) __atomic_store_n(&g_rate_refused, true, __ATOMIC_RELAXED);
     return ok;
 }
 

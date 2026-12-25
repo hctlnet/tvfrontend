@@ -1412,6 +1412,8 @@ void webmedia_poll(void) {
     }
 }
 
+int webmedia_has_rates(void) { return smp_api_has_rates(); }
+
 int webmedia_active(void) { return W.live_taken; }
 
 void webmedia_set_ctype(const char *ctype) {

@@ -36,5 +36,8 @@ void webmedia_set_ctype(const char *ctype);
  * server brings it back by itself. Main thread */
 int webmedia_active(void);
 
+/* As far as is known, the TV can also play at speeds other than normal */
+int webmedia_has_rates(void);
+
 /* Main loop: create/tear down pipelines, live picture, video window */
 void webmedia_poll(void);
