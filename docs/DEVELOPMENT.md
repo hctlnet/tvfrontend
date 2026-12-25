@@ -453,7 +453,11 @@ media server `src/app/webmedia.c` (protocol: wpe-webos `PROTOCOL-MEDIA.md`), whi
 feeds them into the decoder; `media.js` then only runs in selective mode (A/V objects
 following a PlayReady initiator of the OIPF DRM agent keep playing via LG's
 pipeline, `hbbmedia.c`). The picture size for the exported video window then comes
-from that pipeline's VIDEO_INFO, not from the last live picture. `WEBMEDIACT LIVE|none` sets
+from that pipeline's VIDEO_INFO, not from the last live picture. The decoder can only start at
+a keyframe: for a seek to a picture between two of them it gets the keyframe before it and decodes up
+to that picture without showing anything (`ptsToDecode`). What it has taken but not shown yet stays in
+memory, so that a page can replace the buffered video alone (another quality) without losing sound. An
+app that is only preloaded does not get the decoder; the live picture keeps it. `WEBMEDIACT LIVE|none` sets
 the `contentsType` of these pipelines. Test bench without a TV: `tools/webmedia-test`
 (media server with an emulated decoder, run against WebKit under qemu).
 

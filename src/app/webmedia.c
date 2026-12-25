@@ -12,6 +12,17 @@
  * immediately). Position from FRAMEREADY, end from ENDOFSTREAM after pushEOS.
  * FLUSH (seek): unload the pipeline and reload it from the data of the new
  * epoch.
+ *
+ * Where a pipeline starts: the decoder needs video from a keyframe on, but the
+ * picture that WebKit wants (SEGMENT: the target of the seek) usually comes
+ * after it. The PTS base is the keyframe, and the TV decodes up to the target
+ * without showing anything (ptsToDecode).
+ *
+ * WebKit can also flush one stream alone, for example when a page replaces
+ * buffered video with a better quality. The other stream goes on, but what the
+ * old pipeline had taken from it and not played yet would be lost. The units
+ * therefore stay here until their time has been shown, and a reload puts them
+ * back at the head of the queue.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE /* accept4, struct ucred */
@@ -40,14 +51,19 @@
 #define NO_TIME INT64_MIN
 #define MS 1000000LL
 
-enum { M_HELLO = 1, M_CAPS, M_DATA, M_FLUSH, M_EOS, M_STATE, M_RECT, M_VOLUME };
+enum { M_HELLO = 1, M_CAPS, M_DATA, M_FLUSH, M_EOS, M_STATE, M_RECT, M_VOLUME, M_SEGMENT };
 enum { T_WINDOW = 101, T_ACK, T_POS, T_EOSDONE, T_ERROR };
 
 #define WINDOW_VIDEO (4u << 20)
 #define WINDOW_AUDIO (512u << 10)
 #define MARGIN_MS 1000   /* first keyframe at this PTS (like the live player) */
 #define GRACE_MS 150     /* after the first HELLO, wait this long for the second stream */
+#define TARGET_MS 1000   /* wait this long for the video to reach the seek target */
+#define POS_MS 200       /* report the position this often */
+#define NO_PICTURE_MS 10000 /* everything is fed, but no picture ever came */
 #define ACK_STEP (64u << 10)
+#define KEEP_VIDEO (24u << 20) /* units kept for a reload, at most */
+#define KEEP_AUDIO (4u << 20)
 
 #define DATA_KEY 1
 #define DATA_CRYPTO 4
@@ -56,6 +72,8 @@ typedef struct item {
     struct item *next;
     int64_t pts, dur;
     uint32_t flags, len;
+    uint32_t epoch;  /* of the stream when the unit arrived */
+    int fed;         /* a pipeline has already had it: its bytes are in "consumed" */
     uint8_t *crypto; /* crypto block (DATA_CRYPTO), NULL = clear */
     uint32_t clen;
     uint8_t *svp;    /* from the CDM for the secure path (fed instead of data) */
@@ -91,9 +109,17 @@ typedef struct wm_stream {
     uint32_t epoch;
     item *qh, *qt;
     size_t qbytes;
+    item *kh, *kt;       /* fed, but not shown yet: for a reload without a flush */
+    size_t kbytes;
     uint64_t consumed, acked, frames;
     int eos, closed, key_seen;
+    int eos_told;        /* this end has been confirmed without a pipeline */
     int64_t last_end, full_until;
+    int64_t target;      /* SEGMENT: stream time WebKit wants to play from, NO_TIME = not known */
+    double speed;        /* SEGMENT: how fast */
+    int64_t max_pts;     /* the latest unit of this epoch, NO_TIME = none */
+    int64_t t_first;     /* when its first unit came */
+    int in_epoch;        /* the last pipeline played this epoch */
     /* EME: system ID from the caps ("" = unknown), the stream is encrypted;
      * the last crypto info for its clear samples */
     char protection[48];
@@ -124,8 +150,13 @@ typedef struct wm_session {
     /* Feeder */
     pthread_t thread;
     int gen, loaded, play_issued, fed_any, eos_pushed, ended, loads;
+    int in_pipe[2];    /* the pipeline has audio, video (not a stream that is already over) */
+    int64_t from;      /* stream time of the first picture the decoder shows */
+    int64_t wanted;    /* ... and the one that WebKit wants: never report an earlier one */
+    int64_t resume;    /* position at the end of the last pipeline, NO_TIME = none */
+    int64_t end;       /* with ended: end of the last unit */
+    int64_t played_at; /* when Play() was called */
     char drm_ks[48];   /* key system of the loaded pipeline, "" = without DRM */
-    int drm_reload;    /* reload because of DRM: video from the next keyframe */
     int64_t drm_note;  /* last "waiting for CDM/keys" message */
     int64_t drm_wait_since;
     uint64_t drm_errors;
@@ -224,18 +255,85 @@ static void send_error(wm_session *s, const char *text) {
     send_all_streams(s, T_ERROR, text, strlen(text));
 }
 
-static void drop_queue(wm_stream *st) {
-    while (st->qh) {
-        item *n = st->qh->next;
-        item_free(st->qh);
-        st->qh = n;
+static void drop_list(item **head, item **tail, size_t *bytes) {
+    while (*head) {
+        item *n = (*head)->next;
+        item_free(*head);
+        *head = n;
     }
-    st->qt = NULL;
-    st->qbytes = 0;
+    *tail = NULL;
+    *bytes = 0;
+}
+
+static void drop_queue(wm_stream *st) {
+    drop_list(&st->qh, &st->qt, &st->qbytes);
+    drop_list(&st->kh, &st->kt, &st->kbytes);
+}
+
+static item *take_head(wm_stream *st) {
+    item *it = st->qh;
+    st->qh = it->next;
+    if (!st->qh) st->qt = NULL;
+    st->qbytes -= it->len;
+    it->next = NULL;
+    return it;
+}
+
+/* The decoder does not need the first unit of the queue. It counts as taken,
+ * otherwise the sink would wait for its credit forever */
+static void skip_head(wm_stream *st) {
+    item *it = take_head(st);
+    if (!it->fed) st->consumed += it->len;
+    item_free(it);
+}
+
+/* The decoder has taken the unit; it stays here until it has been shown */
+static void keep(wm_stream *st, item *it) {
+    it->fed = 1;
+    free(it->svp); /* the CDM creates it again if necessary */
+    it->svp = NULL;
+    it->svplen = 0;
+    if (st->kt) st->kt->next = it;
+    else st->kh = it;
+    st->kt = it;
+    st->kbytes += it->len;
+}
+
+/* The picture at pos is on screen: a reload would need audio from there on and
+ * video from the last keyframe before it. (Without a position, or with a
+ * decoder that takes everything at once, the oldest units are dropped.) */
+static void trim_kept(wm_stream *st, int64_t pos) {
+    const item *first = NULL;
+    size_t most = st->video ? KEEP_VIDEO : KEEP_AUDIO;
+    if (pos != NO_TIME)
+        for (const item *i = st->kh; i && i->pts <= pos; i = i->next)
+            if (!st->video || (i->flags & DATA_KEY)) first = i;
+    while (st->kh && ((first && st->kh != first) || st->kbytes > most)) {
+        item *it = st->kh;
+        if (it == first) first = NULL;
+        st->kh = it->next;
+        if (!st->kh) st->kt = NULL;
+        st->kbytes -= it->len;
+        item_free(it);
+    }
+}
+
+/* The pipeline is gone: what it has not shown yet goes back into the queue */
+static void refill(wm_stream *st) {
+    if (!st->kh) return;
+    st->kt->next = st->qh;
+    if (!st->qt) st->qt = st->kt;
+    st->qh = st->kh;
+    st->qbytes += st->kbytes;
+    st->kh = st->kt = NULL;
+    st->kbytes = 0;
 }
 
 /* the stream does not exist (any more) or is closed */
 static int open_stream(const wm_stream *st) { return st && !st->closed; }
+
+/* the stream has ended and nothing of it is left to play */
+static int over(const wm_stream *st) { return st->eos && !st->qh; }
 
 static wm_session *find_session(const char *key) {
     for (wm_session *s = W.sessions; s; s = s->next)
@@ -269,6 +367,7 @@ static wm_stream *attach(int fd, const char *json) {
         pthread_cond_init(&s->cond, NULL);
         s->t_hello = now_ns();
         s->frame_pts = -1;
+        s->resume = s->end = NO_TIME;
         if (pthread_create(&s->thread, NULL, feeder_main, s) != 0) {
             free(s);
             pthread_mutex_unlock(&W.lock);
@@ -284,7 +383,8 @@ static wm_stream *attach(int fd, const char *json) {
         st->sess = s;
         st->fd = fd;
         st->video = video;
-        st->last_end = NO_TIME;
+        st->last_end = st->target = st->max_pts = NO_TIME;
+        st->speed = 1;
         pthread_mutex_init(&st->wlock, NULL);
         pthread_mutex_lock(&s->lock);
         wm_stream *old = s->st[video];
@@ -375,6 +475,8 @@ static void *reader_main(void *arg) {
             memcpy(&it->pts, head, 8);
             memcpy(&it->dur, head + 16, 8);
             it->flags = flags;
+            it->epoch = epoch;
+            it->fed = 0;
             it->len = rest;
             it->crypto = crypto;
             it->clen = clen;
@@ -395,7 +497,7 @@ static void *reader_main(void *arg) {
                     st->drm = 1;
                     /* loaded without DRM (no hint in the caps): now reload with DRM */
                     if (s->loaded && !s->drm_ks[0] && !s->need_reload) {
-                        s->need_reload = s->drm_reload = 1;
+                        s->need_reload = 1;
                         mt_log("[webmedia] %s: %s encrypted - new pipeline with DRM", s->key,
                                st->video ? "video" : "audio");
                     }
@@ -405,6 +507,8 @@ static void *reader_main(void *arg) {
                 st->qt = it;
                 st->qbytes += it->len;
                 st->frames++;
+                if (st->max_pts == NO_TIME) st->t_first = now_ns();
+                if (it->pts > st->max_pts) st->max_pts = it->pts;
                 pthread_cond_broadcast(&s->cond);
             } else {
                 /* discarded counts as taken, otherwise the sink waits forever */
@@ -444,17 +548,33 @@ static void *reader_main(void *arg) {
             memcpy(&st->epoch, b, 4);
             drop_queue(st);
             st->consumed = st->acked = 0;
-            st->eos = st->key_seen = 0;
-            st->last_end = NO_TIME;
+            st->eos = st->eos_told = st->key_seen = st->in_epoch = 0;
+            st->last_end = st->target = st->max_pts = NO_TIME;
+            st->speed = 1;
             s->need_reload = 1;
             s->t_flush = now_ns();
             mt_log("[webmedia] %s: %s FLUSH -> epoch %u", s->key, st->video ? "video" : "audio", st->epoch);
         } else if (type == M_EOS && len >= 4) {
             uint32_t e;
             memcpy(&e, b, 4);
-            if (e == st->epoch) st->eos = 1;
+            if (e == st->epoch) {
+                st->eos = 1;
+                st->eos_told = 0;
+            }
             mt_log("[webmedia] %s: %s EOS after %llu units", s->key, st->video ? "video" : "audio",
                    (unsigned long long) st->frames);
+        } else if (type == M_SEGMENT && len >= 20) {
+            int64_t start;
+            double speed;
+            uint32_t e;
+            memcpy(&start, b, 8);
+            memcpy(&speed, b + 8, 8);
+            memcpy(&e, b + 16, 4);
+            if (e == st->epoch) {
+                st->target = start >= 0 ? start : NO_TIME;
+                st->speed = speed;
+                mt_log("[webmedia] %s: %s from %.3f s, speed %g", s->key, st->video ? "video" : "audio", start / 1e9, speed);
+            }
         } else if (type == M_STATE) {
             s->playing = strstr(b, "true") != NULL;
         } else if (type == M_RECT && st->video) {
@@ -586,7 +706,7 @@ static const char *starfish_audio(const wm_stream *a) {
 }
 
 static int build_payload(wm_session *s, char *out, size_t cap) {
-    wm_stream *v = open_stream(s->st[1]) ? s->st[1] : NULL, *a = open_stream(s->st[0]) ? s->st[0] : NULL;
+    const wm_stream *v = s->in_pipe[1] ? s->st[1] : NULL, *a = s->in_pipe[0] ? s->st[0] : NULL;
     const char *vname = v ? (!strcmp(v->codec, "H265") ? "H265" : !strcmp(v->codec, "H264") ? "H264" : NULL) : NULL;
     const char *aname = a ? starfish_audio(a) : NULL;
     if (v && !vname) return -1;
@@ -608,7 +728,7 @@ static int build_payload(wm_session *s, char *out, size_t cap) {
     if (vname) ADD("\"video\":\"%s\"", vname);
     if (aname) ADD("%s\"audio\":\"%s\"", vname ? "," : "", aname);
     ADD("},\"esInfo\":{\"pauseAtDecodeTime\":true,\"seperatedPTS\":true,\"ptsToDecode\":%lld",
-        (long long) MARGIN_MS * MS);
+        (long long) (MARGIN_MS * MS + s->from - s->base));
     if (v && v->fps > 0) ADD(",\"videoFpsValue\":%d,\"videoFpsScale\":1", (int) (v->fps + 0.5));
     ADD("},\"format\":\"RAW\",\"provider\":\"%s\"", appid);
     if (aname && !strcmp(a->codec, "AAC"))
@@ -633,20 +753,88 @@ static int build_payload(wm_session *s, char *out, size_t cap) {
     return n < (int) cap ? 0 : -1;
 }
 
-/* ready to load: all announced streams with caps and data (video from
- * a keyframe on), the second stream has had a moment to announce itself */
-static int ready_to_load(wm_session *s) {
+/* the second stream has had a moment to announce itself. The same goes for a
+ * FLUSH: the second stream is flushed a few ms later, and until then there is
+ * still data of the old epoch in its queue */
+static int settled(const wm_session *s, int64_t now) {
+    return now - s->t_hello >= GRACE_MS * MS && now - s->t_flush >= GRACE_MS * MS;
+}
+
+/* The video data reaches the seek target. Only then is it certain that there is
+ * a picture to start with, because the video may end before the target. Do not
+ * wait longer than a moment, though, nor if the credit is too small for that */
+static int reaches_target(const wm_stream *st, int64_t now) {
+    return !st->video || st->target == NO_TIME || st->max_pts >= st->target || st->eos ||
+           st->qbytes >= WINDOW_VIDEO / 2 || now - st->t_first > TARGET_MS * MS;
+}
+
+/* ready to load: all announced streams with caps and data (video from a
+ * keyframe on). One that has ended without any does not hold up the other:
+ * after a seek beyond the end of the sound, only video is left */
+static int ready_to_load(const wm_session *s) {
+    int64_t now = now_ns();
     int any = 0;
     for (int i = 0; i < 2; i++) {
-        wm_stream *st = s->st[i];
-        if (!open_stream(st)) continue;
-        if (!st->have_caps || !st->qh) return 0;
+        const wm_stream *st = s->st[i];
+        if (!open_stream(st) || over(st)) continue;
+        if (!st->have_caps || !st->qh || !reaches_target(st, now)) return 0;
         any = 1;
     }
-    int64_t now = now_ns();
-    /* wait briefly after a FLUSH: the second stream flushes a few ms later
-     * and until then would still have data of the old epoch in its queue */
-    return any && now - s->t_hello >= GRACE_MS * MS && now - s->t_flush >= GRACE_MS * MS;
+    return any && settled(s, now);
+}
+
+/* Nothing left to play in any stream (seek to the very end): confirm the end,
+ * there is no pipeline that would do so */
+static void tell_over(wm_session *s) {
+    if (!settled(s, now_ns())) return;
+    for (int i = 0; i < 2; i++)
+        if (open_stream(s->st[i]) && !over(s->st[i])) return;
+    for (int i = 0; i < 2; i++) {
+        wm_stream *st = s->st[i];
+        if (!open_stream(st) || st->eos_told) continue;
+        st->eos_told = 1;
+        send_msg(st, T_EOSDONE, &st->epoch, 4);
+        mt_log("[webmedia] %s: %s is over, nothing to play", s->key, st->video ? "video" : "audio");
+    }
+}
+
+/* What the next pipeline plays and from where (after ready_to_load);
+ * 0 = something is still missing */
+static int plan_load(wm_session *s) {
+    wm_stream *a = s->st[0], *v = s->st[1];
+    if (!open_stream(a) || over(a)) a = NULL;
+    if (!open_stream(v) || over(v)) v = NULL;
+    if (v && !(v->qh->flags & DATA_KEY)) {
+        /* reloaded in the middle of the stream: from the next keyframe */
+        while (v->qh && !(v->qh->flags & DATA_KEY)) skip_head(v);
+        send_ack(v);
+        if (!v->qh) return 0;
+    }
+    int64_t wanted = NO_TIME;
+    for (int i = 0; i < 2; i++) {
+        const wm_stream *st = i ? v : a;
+        if (!st) continue;
+        if (st->target > wanted) wanted = st->target;
+        /* not flushed since the last pipeline: continue where that one stopped */
+        if (st->in_epoch && s->resume > wanted) wanted = s->resume;
+    }
+    int64_t base = v ? v->qh->pts : NO_TIME;
+    if (a && a->qh->pts < (wanted > base ? wanted : base)) {
+        /* sound before the first picture */
+        while (a->qh && a->qh->pts < (wanted > base ? wanted : base)) skip_head(a);
+        send_ack(a);
+        if (!a->qh && !a->eos) return 0;
+        if (!a->qh) a = NULL;
+    }
+    if (!a && !v) return 0;
+    if (!v) base = a->qh->pts;
+    s->base = base;
+    s->wanted = s->from = wanted > base ? wanted : base;
+    /* the video ends before the target: its last picture */
+    if (v && v->eos && v->max_pts < s->from) s->from = v->max_pts > base ? v->max_pts : base;
+    s->in_pipe[0] = a != NULL;
+    s->in_pipe[1] = v != NULL;
+    return 1;
 }
 
 /* Feeder side: get the pipeline from the main thread or hand it back (under s->lock) */
@@ -668,19 +856,32 @@ static void put_api(wm_session *s) {
     while (s->req_release) timed_wait(&s->cond, &s->lock, 100);
     s->loaded = s->play_issued = s->fed_any = s->eos_pushed = s->ended = 0;
     s->load_completed = s->got_eos = 0;
-    s->frame_pts = -1;
-    s->frame_at = 0;
+    s->end = NO_TIME;
+    __atomic_store_n(&s->frame_pts, -1, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->frame_at, 0, __ATOMIC_RELAXED);
 }
 
+/* The epoch says which data the position belongs to, so the position has to come
+ * from the pipeline that plays this data. Only call this while no FLUSH is
+ * waiting for a reload */
 static void send_pos(wm_session *s, int64_t pos) {
-    send_all_streams(s, T_POS, &pos, sizeof(pos));
+    for (int i = 0; i < 2; i++) {
+        wm_stream *st = s->st[i];
+        if (!open_stream(st)) continue;
+        uint8_t b[16] = {0};
+        memcpy(b, &pos, 8);
+        memcpy(b + 8, &st->epoch, 4);
+        send_msg(st, T_POS, b, sizeof(b));
+    }
 }
 
-/* Stream time of the picture on screen */
+/* Stream time of the picture on screen, NO_TIME = none yet */
 static int64_t position(wm_session *s) {
-    int64_t f = s->frame_pts;
-    if (f < 0 && !open_stream(s->st[1]) && s->api) f = smp_api_current_playtime(s->api); /* audio only */
-    return f < 0 ? NO_TIME : f - MARGIN_MS * MS + s->base;
+    int64_t f = __atomic_load_n(&s->frame_pts, __ATOMIC_RELAXED);
+    if (f < 0 && !s->in_pipe[1] && s->api) f = smp_api_current_playtime(s->api); /* audio only */
+    if (f < 0) return NO_TIME;
+    f += s->base - MARGIN_MS * MS;
+    return f > s->wanted ? f : s->wanted;
 }
 
 /* ---------------- EME: samples for the secure path ---------------- */
@@ -785,16 +986,13 @@ static void requeue(wm_stream *st, item *it, int64_t retry_ms) {
 
 /* one unit into the decoder: 1 = taken (or discarded), 0 = full */
 static int feed_one(wm_session *s, wm_stream *st) {
-    item *it = st->qh;
-    st->qh = it->next;
-    if (!st->qh) st->qt = NULL;
-    st->qbytes -= it->len;
+    item *it = take_head(st);
     int64_t pts = it->pts - s->base + MARGIN_MS * MS;
     smp_api *api = s->api;
     int video = st->video;
     smp_feed_result r = SMP_FEED_OK;
     char reply[160] = "";
-    int drop = !video && pts < MARGIN_MS * MS; /* audio before the first frame: discard */
+    int drop = !video && it->pts < s->from; /* audio before the first frame: discard */
     /* DRM pipeline: samples of encrypted streams go through the CDM */
     svp_job job;
     int cdm = !drop && s->drm_ks[0] && st->drm && !it->svp;
@@ -813,6 +1011,12 @@ static int feed_one(wm_session *s, wm_stream *st) {
         r = smp_api_feed(api, it->svp ? it->svp : it->data, it->svp ? it->svplen : it->len, pts,
                          video ? SMP_ES_VIDEO : SMP_ES_AUDIO, reply, sizeof(reply));
     pthread_mutex_lock(&s->lock);
+    if (it->epoch != st->epoch) {
+        /* WebKit has flushed the stream in the meantime (seek): the unit
+         * belongs to the old position and must not get into the new queue */
+        item_free(it);
+        return 1;
+    }
     int64_t now = now_ns();
     if (sv == SVP_WAIT) {
         /* session/key not there yet (the page is fetching the licence) */
@@ -851,9 +1055,10 @@ static int feed_one(wm_session *s, wm_stream *st) {
     s->fed_any = 1;
     int64_t end = it->pts + (it->dur > 0 ? it->dur : 0);
     if (st->last_end == NO_TIME || end > st->last_end) st->last_end = end;
-    st->consumed += it->len;
-    if (st->consumed - st->acked >= ACK_STEP || !st->qh) send_ack(st);
-    item_free(it);
+    if (!it->fed) st->consumed += it->len;
+    if (st->consumed - st->acked >= ACK_STEP || (!st->qh && st->consumed != st->acked)) send_ack(st);
+    if (st->closed) item_free(it);
+    else keep(st, it);
     return 1;
 }
 
@@ -862,26 +1067,53 @@ static void feed_loop(wm_session *s) {
     int64_t next_pos = 0;
     while (!s->gone && !s->need_reload && !s->failed) {
         int64_t now = now_ns();
+        /* the position, also while the decoder is still being filled. (The
+         * lock has been held since the check above, so no FLUSH is waiting.) */
+        if (now >= next_pos) {
+            int64_t pos = s->ended && s->end != NO_TIME ? s->end : position(s);
+            for (int i = 0; i < 2; i++)
+                if (open_stream(s->st[i])) trim_kept(s->st[i], pos);
+            if (pos != NO_TIME) send_pos(s, pos);
+            next_pos = now + POS_MS * MS;
+        }
         /* play/pause like WebKit */
         if (s->playing && !s->play_issued && (s->load_completed || s->fed_any)) {
+            double speed = s->st[s->in_pipe[1]]->speed;
             pthread_mutex_unlock(&s->lock);
             int ok = smp_api_play(s->api);
+            if (ok && speed != 1 && !smp_api_set_rate(s->api, speed))
+                mt_log("[webmedia] %s: the TV does not play at speed %g", s->key, speed);
             pthread_mutex_lock(&s->lock);
-            if (ok) s->play_issued = 1;
-        } else if (!s->playing && s->play_issued) {
+            if (ok) {
+                s->play_issued = 1;
+                s->played_at = now_ns();
+            }
+            continue;
+        }
+        if (!s->playing && s->play_issued) {
             pthread_mutex_unlock(&s->lock);
             smp_api_pause(s->api);
             pthread_mutex_lock(&s->lock);
             s->play_issued = 0;
+            continue;
         }
         /* next unit: the stream with the smallest PTS that is not full */
         wm_stream *pick = NULL;
         for (int i = 0; i < 2; i++) {
             wm_stream *st = s->st[i];
-            if (!open_stream(st) || !st->qh || st->full_until > now) continue;
+            if (!s->in_pipe[i] || !open_stream(st) || !st->qh || st->full_until > now) continue;
             if (!pick || st->qh->pts < pick->qh->pts) pick = st;
         }
-        if (pick && feed_one(s, pick)) continue;
+        if (pick && (feed_one(s, pick) || s->need_reload)) continue;
+        const wm_stream *v = s->st[1];
+        if (s->in_pipe[1] && open_stream(v) && over(v) && v->max_pts < s->from &&
+            !__atomic_load_n(&s->frame_at, __ATOMIC_RELAXED)) {
+            /* The video has ended before the target, which was not known yet when
+             * the pipeline was loaded. It would never show a picture, so load it
+             * again, starting with the last picture there is */
+            s->need_reload = 1;
+            continue;
+        }
         /* end: all streams finished and fed -> pushEOS, then ENDOFSTREAM */
         int all_eos = 1, any = 0;
         int64_t end = NO_TIME;
@@ -899,27 +1131,28 @@ static void feed_loop(wm_session *s) {
             s->eos_pushed = 1;
             s->eos_pushed_at = now;
             mt_log("[webmedia] %s: pushEOS (end at %.3f s)", s->key, end / 1e9);
+            continue;
         }
         int64_t pos = position(s);
         /* end: the pipeline's ENDOFSTREAM. Fallback in case it sends none:
          * while playing no new frame has come for 2 s and it is at the end
          * (the decoder often takes everything at once - pushEOS then comes long
          * before the end, that does not count) */
-        int stalled = s->playing && s->play_issued && s->frame_at && now - s->frame_at > 2000 * MS &&
+        int64_t frame_at = __atomic_load_n(&s->frame_at, __ATOMIC_RELAXED);
+        int stalled = s->playing && s->play_issued && frame_at && now - frame_at > 2000 * MS &&
                       now - s->eos_pushed_at > 2000 * MS;
         int at_end = pos != NO_TIME && end != NO_TIME && pos >= end - 1500 * MS;
-        if (s->eos_pushed && !s->ended && (s->got_eos || (stalled && at_end))) {
+        /* ... or it has everything and still never shows a picture */
+        int blank = s->in_pipe[1] && s->playing && s->play_issued && !frame_at &&
+                    now - s->eos_pushed_at > NO_PICTURE_MS * MS && now - s->played_at > NO_PICTURE_MS * MS;
+        if (s->eos_pushed && !s->ended && (s->got_eos || (stalled && at_end) || blank)) {
             s->ended = 1;
-            if (end != NO_TIME) pos = end;
-            send_pos(s, pos);
+            if (end != NO_TIME) pos = end > s->wanted ? end : s->wanted;
+            s->end = pos;
+            if (pos != NO_TIME) send_pos(s, pos);
             for (int i = 0; i < 2; i++)
                 if (open_stream(s->st[i])) send_msg(s->st[i], T_EOSDONE, &s->st[i]->epoch, 4);
             mt_log("[webmedia] %s: end at %.3f s%s", s->key, pos / 1e9, s->got_eos ? "" : " (without ENDOFSTREAM)");
-        }
-        if (now >= next_pos && pos != NO_TIME) {
-            if (s->ended && end != NO_TIME) pos = end;
-            send_pos(s, pos);
-            next_pos = now + 200 * MS;
         }
         timed_wait(&s->cond, &s->lock, 10);
     }
@@ -930,6 +1163,7 @@ static void *feeder_main(void *arg) {
     pthread_mutex_lock(&s->lock);
     while (!s->gone) {
         if (!ready_to_load(s)) {
+            tell_over(s);
             timed_wait(&s->cond, &s->lock, 20);
             continue;
         }
@@ -938,11 +1172,15 @@ static void *feeder_main(void *arg) {
          * (2 Nov: ORF seek while the live picture was being handed over,
          * v->qh == NULL -> crash) - so check again */
         if (!ready_to_load(s)) continue;
+        if (!plan_load(s)) {
+            timed_wait(&s->cond, &s->lock, 20);
+            continue;
+        }
         /* DRM: an encrypted stream (hint in the caps or already
          * encrypted samples) -> pipeline for the secure path */
         s->drm_ks[0] = 0;
         for (int i = 0; i < 2 && !s->drm_ks[0]; i++) {
-            wm_stream *x = open_stream(s->st[i]) ? s->st[i] : NULL;
+            wm_stream *x = s->in_pipe[i] ? s->st[i] : NULL;
             if (!x || !x->drm) continue;
             const char *ks = cdm_key_system_for_uuid(x->protection);
             if (ks) {
@@ -961,27 +1199,9 @@ static void *feeder_main(void *arg) {
                 break;
             }
         }
-        /* after a switch to DRM: video from the next keyframe */
-        wm_stream *v = open_stream(s->st[1]) ? s->st[1] : NULL;
-        if (s->drm_reload && v) {
-            while (v->qh && !(v->qh->flags & DATA_KEY)) {
-                item *q = v->qh;
-                v->qh = q->next;
-                if (!v->qh) v->qt = NULL;
-                v->qbytes -= q->len;
-                v->consumed += q->len;
-                item_free(q);
-            }
-            send_ack(v);
-            if (!v->qh) { /* wait for the keyframe */
-                timed_wait(&s->cond, &s->lock, 20);
-                continue;
-            }
-        }
-        s->drm_reload = 0;
-        /* base: the first keyframe (or first audio) is at margin */
-        s->base = v ? v->qh->pts : s->st[0]->qh->pts;
         s->need_reload = 0;
+        for (int i = 0; i < 2; i++)
+            if (s->st[i]) s->st[i]->in_epoch = s->in_pipe[i];
         char payload[4096];
         if (build_payload(s, payload, sizeof(payload)) != 0) {
             send_error(s, "format not supported");
@@ -998,7 +1218,8 @@ static void *feeder_main(void *arg) {
         smp_api *api = s->api;
         s->loads++;
         pthread_mutex_unlock(&s->lock);
-        mt_log("[webmedia] %s: Load #%d from %.3f s: %s", s->key, s->loads, s->base / 1e9, payload);
+        mt_log("[webmedia] %s: Load #%d from %.3f s, first picture at %.3f s: %s", s->key, s->loads, s->base / 1e9,
+               s->from / 1e9, payload);
         int64_t t = now_ns();
         int ok = smp_api_load(api, payload, event_cb, ctx);
         mt_log("[webmedia] %s: Load() -> %s after %.1f ms", s->key, ok ? "ok" : "FAILED", (now_ns() - t) / 1e6);
@@ -1012,7 +1233,13 @@ static void *feeder_main(void *arg) {
         s->loaded = 1;
         feed_loop(s);
         if (s->failed) send_error(s, "decoder unloaded");
+        s->resume = position(s);
         put_api(s);
+        for (int i = 0; i < 2; i++) {
+            if (!open_stream(s->st[i])) continue;
+            if (s->failed) drop_list(&s->st[i]->kh, &s->st[i]->kt, &s->st[i]->kbytes);
+            else refill(s->st[i]);
+        }
         s->failed = 0;
     }
     if (s->api) put_api(s);

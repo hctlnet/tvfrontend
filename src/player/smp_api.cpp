@@ -33,6 +33,7 @@ namespace {
 struct opt_fns {
     bool (*notify_foreground)(StarfishMediaAPIs *);
     bool (*set_time_to_decode)(StarfishMediaAPIs *, const char *);
+    bool (*set_play_rate)(StarfishMediaAPIs *, const char *);
     bool (*render_queue_length)(StarfishMediaAPIs *, int &);
     int64_t (*current_playtime)(StarfishMediaAPIs *);
 };
@@ -43,6 +44,7 @@ const opt_fns &opt() {
 #define OPT_SYM(f, n) r.f = reinterpret_cast<decltype(r.f)>(dlsym(RTLD_DEFAULT, n))
         OPT_SYM(notify_foreground, "_ZN17StarfishMediaAPIs16notifyForegroundEv");
         OPT_SYM(set_time_to_decode, "_ZN17StarfishMediaAPIs15setTimeToDecodeEPKc");
+        OPT_SYM(set_play_rate, "_ZN17StarfishMediaAPIs11SetPlayRateEPKc");
         OPT_SYM(render_queue_length, "_ZN17StarfishMediaAPIs25getVideoRenderQueueLengthERi");
         OPT_SYM(current_playtime, "_ZN17StarfishMediaAPIs18getCurrentPlaytimeEv");
 #undef OPT_SYM
@@ -441,6 +443,17 @@ bool smp_api_flush(smp_api *a) { return a->inner->flush(); }
 bool smp_api_set_time_to_decode(smp_api *a, const char *payload) {
     if (!opt().set_time_to_decode) return false;
     return opt().set_time_to_decode(a->inner, payload);
+}
+
+bool smp_api_set_rate(smp_api *a, double rate) {
+    if (!opt().set_play_rate || !(rate > 0)) return false;
+    /* in hundredths, without the locale's decimal separator */
+    int r = (int) (rate * 100 + 0.5);
+    char payload[80];
+    std::snprintf(payload, sizeof(payload), "{\"playRate\":%d.%02d,\"audioOutput\":true}", r / 100, r % 100);
+    bool ok = opt().set_play_rate(a->inner, payload);
+    mt_log("[smp] SetPlayRate(%s) -> %s", payload, ok ? "ok" : "rejected");
+    return ok;
 }
 
 smp_feed_result smp_api_feed(smp_api *a, const void *data, unsigned size, int64_t pts_ns, int es, char *reply,

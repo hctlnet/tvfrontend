@@ -4,7 +4,11 @@
  * clock from Play() on, which accepts data up to 2 s ahead of the current frame
  * (otherwise BufferFull), reports FRAMEREADY with the frame's PTS every 40 ms,
  * ENDOFSTREAM at the end after pushEOS, and acknowledges Load/Unload like the real
- * pipeline. Every call ends up in the log ("[smp] ...").
+ * pipeline. Its first picture is the one at ptsToDecode: with video that ends
+ * before it, there is never one. Every call ends up in the log ("[smp] ..."),
+ * and so does a gap in the sound.
+ *
+ * FEED_US: a Feed() takes this long.
  */
 #include "smp_api.h"
 #include "log.h"
@@ -25,10 +29,19 @@ struct smp_api {
     void *user;
     int64_t clock;        /* pipeline PTS of the frame (ns), -1 = none yet */
     int64_t last_tick;
-    int64_t first_v, last_v, last_a; /* fed */
+    int64_t first_v, last_v, first_a, last_a; /* fed */
     int64_t ptd;
+    int video;            /* the payload announces video */
+    double rate;
     unsigned long long fv, fa, full;
 };
+
+/* the first picture (or sound) has come: where the clock starts, -1 = not yet */
+static int64_t first_picture(const smp_api *a) {
+    if (!a->video) return a->first_a;
+    if (a->first_v < 0 || a->last_v < a->ptd) return -1;
+    return a->first_v > a->ptd ? a->first_v : a->ptd;
+}
 
 static void *clock_main(void *arg) {
     smp_api *a = arg;
@@ -40,17 +53,20 @@ static void *clock_main(void *arg) {
             return NULL;
         }
         int64_t now = mt_now_ns();
-        if (a->playing && a->clock >= 0) a->clock += now - a->last_tick;
+        if (a->playing && a->clock >= 0) a->clock += (int64_t) ((double) (now - a->last_tick) * a->rate);
         a->last_tick = now;
-        if (a->clock < 0 && a->first_v >= 0) a->clock = a->first_v; /* first frame (preroll) */
+        if (a->clock < 0) { /* first frame (preroll) */
+            a->clock = first_picture(a);
+            if (a->clock >= 0) mt_log("[smp] first picture at %.3f s, sound from %.3f s", a->clock / 1e9, a->first_a / 1e9);
+        }
         int64_t end = a->last_v > a->last_a ? a->last_v : a->last_a;
         if (a->eos && a->clock >= end) a->clock = end;
         int64_t c = a->clock;
-        int send_eos = a->eos && !a->eos_sent && c >= end;
+        int send_eos = a->eos && !a->eos_sent && c >= 0 && c >= end;
         if (send_eos) a->eos_sent = 1;
         smp_event_fn cb = a->cb;
         void *u = a->user;
-        int loaded = a->loaded;
+        int loaded = a->loaded && a->video;
         pthread_mutex_unlock(&a->lock);
         if (loaded && cb && c >= 0) cb(SMP_EV_FRAMEREADY, c, NULL, u);
         if (send_eos && cb) {
@@ -64,7 +80,8 @@ smp_api *smp_api_create(void) {
     smp_api *a = calloc(1, sizeof(*a));
     pthread_mutex_init(&a->lock, NULL);
     a->clock = -1;
-    a->first_v = a->last_v = a->last_a = -1;
+    a->first_v = a->last_v = a->first_a = a->last_a = -1;
+    a->rate = 1;
     a->run = 1;
     a->last_tick = mt_now_ns();
     pthread_create(&a->thread, NULL, clock_main, a);
@@ -92,6 +109,7 @@ bool smp_api_load(smp_api *a, const char *payload, smp_event_fn cb, void *user) 
     a->user = user;
     a->loaded = 1;
     a->ptd = p ? atoll(p + 14) : 0;
+    a->video = strstr(payload, "\"codec\":{\"video\"") != NULL;
     pthread_mutex_unlock(&a->lock);
     mt_log("[smp] load ptsToDecode %.3f s%s%s", a->ptd / 1e9, strstr(payload, "\"drm\"") ? " DRM " : "",
            strstr(payload, "\"svpVersion\":40") ? "svpVersion 40" : "");
@@ -154,11 +172,23 @@ bool smp_api_push_eos(smp_api *a) {
 
 bool smp_api_flush(smp_api *a) { (void) a; return false; }
 bool smp_api_set_time_to_decode(smp_api *a, const char *p) { (void) a; (void) p; return false; }
+bool smp_api_set_rate(smp_api *a, double rate) {
+    if (!(rate > 0)) return false;
+    pthread_mutex_lock(&a->lock);
+    a->rate = rate;
+    pthread_mutex_unlock(&a->lock);
+    mt_log("[smp] speed %g", rate);
+    return true;
+}
 
 smp_feed_result smp_api_feed(smp_api *a, const void *data, unsigned size, int64_t pts_ns, int es, char *reply,
                              unsigned reply_len) {
+    static int us = -1;
+    if (us < 0) us = getenv("FEED_US") ? atoi(getenv("FEED_US")) : 0;
+    if (us) usleep((useconds_t) us);
     pthread_mutex_lock(&a->lock);
     int64_t c = a->clock >= 0 ? a->clock : (a->first_v >= 0 ? a->first_v : pts_ns);
+    if (a->clock < 0 && c < a->ptd) c = a->ptd; /* takes everything up to the first picture */
     if (pts_ns > c + 2000 * MS) { /* more than 2 s ahead of the frame: full */
         a->full++;
         pthread_mutex_unlock(&a->lock);
@@ -181,6 +211,9 @@ smp_feed_result smp_api_feed(smp_api *a, const void *data, unsigned size, int64_
         if (pts_ns > a->last_v) a->last_v = pts_ns;
         a->fv++;
     } else {
+        if (a->first_a < 0) a->first_a = pts_ns;
+        else if (pts_ns > a->last_a + 200 * MS)
+            mt_log("[smp] GAP in the sound: %.3f -> %.3f s", a->last_a / 1e9, pts_ns / 1e9);
         if (pts_ns > a->last_a) a->last_a = pts_ns;
         a->fa++;
     }

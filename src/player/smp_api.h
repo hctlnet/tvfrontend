@@ -116,6 +116,8 @@ bool smp_api_unload(smp_api *a);
 bool smp_api_push_eos(smp_api *a);
 bool smp_api_flush(smp_api *a);
 bool smp_api_set_time_to_decode(smp_api *a, const char *payload);
+/* Speed of the playback (1 = normal), after Play(). false = the TV cannot do it */
+bool smp_api_set_rate(smp_api *a, double rate);
 
 /* Feed: bufferAddr/bufferSize/pts(ns)/esData. reply receives the response. */
 smp_feed_result smp_api_feed(smp_api *a, const void *data, unsigned size, int64_t pts_ns, int es,
