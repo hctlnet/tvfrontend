@@ -44,6 +44,7 @@ const char *cdm_drm_type(const char *ks) {
     if (ks && !strncmp(ks, "com.microsoft.playready", 23)) return "PLAYREADY";
     return NULL;
 }
+int cdm_svp_version(const char *ks) { return 40; }
 const char *cdm_key_system_for_uuid(const char *uuid) {
     if (uuid && !strcasecmp(uuid, "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")) return "com.widevine.alpha";
     if (uuid && !strcasecmp(uuid, "9a04f079-9840-4286-ab92-e65be0885f95")) return "com.microsoft.playready";

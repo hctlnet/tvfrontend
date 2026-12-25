@@ -5,7 +5,8 @@
  *
  * The TV ships its CDMs as Chromium "library CDMs" (interface
  * third_party/cdm, webOS variant): Widevine in libwidevine-wrapper.so
- * (talks to com.webos.service.widevine via Luna), PlayReady in
+ * (talks to com.webos.service.widevine via Luna; in webOS 4 it is
+ * libwvcdm_shared.so with an older version of the interface), PlayReady in
  * libplayreadycdm.so. Licence flow as with EME (create session ->
  * challenge -> licence server response -> keys). Decrypt()
  * does not decrypt into normal memory: it returns the sample for
@@ -58,6 +59,9 @@ typedef struct {
 int cdm_supported(const char *key_system);
 /* The pipeline's option.drm.type ("WIDEVINE_MODULAR", "PLAYREADY"), NULL = unknown */
 const char *cdm_drm_type(const char *key_system);
+/* The pipeline's svpVersion, the format of the metadata that Decrypt() appends:
+ * 30 with the library of webOS 4, 40 since then */
+int cdm_svp_version(const char *key_system);
 /* Key system for the system ID (UUID as in PSSH/caps), NULL = unknown */
 const char *cdm_key_system_for_uuid(const char *uuid);
 

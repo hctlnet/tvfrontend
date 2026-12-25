@@ -3,9 +3,10 @@
  * CDM host, see cdm.h.
  *
  * The modules are Chromium library CDMs in the webOS variant (version 10
- * or 11, both with the same table; Decrypt with stream type). Calls into the
- * module run one after another per instance (call); promises are awaited
- * without this lock: the modules partly resolve them from their own threads.
+ * or 11, both with the same table; Decrypt with stream type). webOS 4 has an
+ * older Widevine library with version 8; Module8 puts it behind the newer table.
+ * Calls into the module run one after another per instance (call); promises are
+ * awaited without this lock: the modules partly resolve them from their own threads.
  * Timers, file I/O and replies to platform requests go through a
  * thread of its own per instance - never from within a callback into the module.
  */
@@ -15,6 +16,7 @@
 #include "cdm.h"
 
 #include "content_decryption_module.h"
+#include "content_decryption_module_8.h"
 extern "C" {
 #include "log.h"
 }
@@ -53,6 +55,8 @@ typedef const char *(*VersionFn)();
 
 struct Library {
     const char *path;
+    const char *init_name;
+    int interface; /* newest version of the interface that it offers */
     void *handle;
     bool tried;
     InitFn init;
@@ -60,8 +64,14 @@ struct Library {
     VersionFn version;
 };
 
-Library g_widevine = {"/usr/lib/libwidevine-wrapper.so", nullptr, false, nullptr, nullptr, nullptr};
-Library g_playready = {"/usr/lib/libplayreadycdm.so", nullptr, false, nullptr, nullptr, nullptr};
+/* The first one that the TV has. webOS 4 does not have the wrapper yet; there it is
+ * the library that LG's own browser uses. */
+Library g_widevine[] = {
+    {"/usr/lib/libwidevine-wrapper.so", "InitializeCdmModule_10", 11, nullptr, false, nullptr, nullptr, nullptr},
+    {"/usr/lib/libwvcdm_shared.so", "InitializeCdmModule", 8, nullptr, false, nullptr, nullptr, nullptr},
+};
+Library g_playready = {"/usr/lib/libplayreadycdm.so", "InitializeCdmModule_10", 11, nullptr, false, nullptr, nullptr,
+                       nullptr};
 std::mutex g_lib_lock;
 
 bool is_widevine(const char *ks) { return ks && !strcmp(ks, "com.widevine.alpha"); }
@@ -69,8 +79,17 @@ bool is_playready(const char *ks) {
     return ks && (!strcmp(ks, "com.microsoft.playready") || !strcmp(ks, "com.microsoft.playready.recommendation"));
 }
 
+Library *widevine_library() {
+    static Library *found = [] {
+        for (Library &l : g_widevine)
+            if (access(l.path, R_OK) == 0) return &l;
+        return &g_widevine[0];
+    }();
+    return found;
+}
+
 Library *library_for(const char *ks) {
-    if (is_widevine(ks)) return &g_widevine;
+    if (is_widevine(ks)) return widevine_library();
     if (is_playready(ks)) return &g_playready;
     return nullptr;
 }
@@ -91,7 +110,7 @@ bool load_library(Library *l, std::string &err) {
         mt_log("[cdm] %s: %s", l->path, err.c_str());
         return false;
     }
-    l->init = (InitFn) dlsym(h, "InitializeCdmModule_10");
+    l->init = (InitFn) dlsym(h, l->init_name);
     l->create = (CreateFn) dlsym(h, "CreateCdmInstance");
     l->version = (VersionFn) dlsym(h, "GetCdmVersion");
     if (!l->init || !l->create) {
@@ -224,7 +243,7 @@ struct tvf_cdm;
 
 namespace {
 
-class Host final : public cdm::Host_10, public cdm::Host_11 {
+class Host final : public cdm::Host_10, public cdm::Host_11, public cdm::Host_8 {
 public:
     explicit Host(tvf_cdm *c) : c_(c) {}
     cdm::Buffer *Allocate(uint32_t capacity) override { return new SimpleBuffer(capacity); }
@@ -254,9 +273,119 @@ public:
     void RequestStorageId(uint32_t version) override;
     void ReportMetrics(cdm::MetricName, uint64_t) override {}
 
+    /* version 8: other error numbers (they only go to the log), and a message
+     * carries the address of a licence server, which EME leaves to the page */
+    void OnRejectPromise(uint32_t promise_id, cdm::Error_8 error, uint32_t system_code, const char *error_message,
+                         uint32_t error_message_size) override {
+        OnRejectPromise(promise_id, (cdm::Exception) error, system_code, error_message, error_message_size);
+    }
+    void OnSessionMessage(const char *session_id, uint32_t session_id_size, cdm::MessageType message_type,
+                          const char *message, uint32_t message_size, const char *, uint32_t) override {
+        OnSessionMessage(session_id, session_id_size, message_type, message, message_size);
+    }
+    void OnLegacySessionError(const char *, uint32_t, cdm::Error_8, uint32_t, const char *, uint32_t) override {}
+
 private:
     tvf_cdm *c_;
 };
+
+/* A module with version 8 of the interface behind the table of version 11, so
+ * that everything else only has to know one of them. Version 8 is ready as soon as
+ * Initialize() returns, and it has no storage ID, no policy query and no cbcs. */
+class Module8 final : public cdm::ContentDecryptionModule_11 {
+public:
+    Module8(cdm::ContentDecryptionModule_8 *m, cdm::Host_11 *host) : m_(m), host_(host) {}
+    void Initialize(bool distinctive_identifier, bool persistent_state, bool) override {
+        m_->Initialize(distinctive_identifier, persistent_state);
+        host_->OnInitialized(true);
+    }
+    void GetStatusForPolicy(uint32_t promise_id, const cdm::Policy &) override {
+        static const char e[] = "GetStatusForPolicy";
+        host_->OnRejectPromise(promise_id, cdm::kExceptionNotSupportedError, 0, e, sizeof(e) - 1);
+    }
+    void SetServerCertificate(uint32_t promise_id, const uint8_t *d, uint32_t n) override {
+        m_->SetServerCertificate(promise_id, d, n);
+    }
+    void CreateSessionAndGenerateRequest(uint32_t promise_id, cdm::SessionType session, cdm::InitDataType type,
+                                         const uint8_t *d, uint32_t n) override {
+        m_->CreateSessionAndGenerateRequest(promise_id, session, type, d, n);
+    }
+    void LoadSession(uint32_t promise_id, cdm::SessionType session, const char *sid, uint32_t n) override {
+        m_->LoadSession(promise_id, session, sid, n);
+    }
+    void UpdateSession(uint32_t promise_id, const char *sid, uint32_t sidn, const uint8_t *d, uint32_t n) override {
+        m_->UpdateSession(promise_id, sid, sidn, d, n);
+    }
+    void CloseSession(uint32_t promise_id, const char *sid, uint32_t n) override {
+        m_->CloseSession(promise_id, sid, n);
+    }
+    void RemoveSession(uint32_t promise_id, const char *sid, uint32_t n) override {
+        m_->RemoveSession(promise_id, sid, n);
+    }
+    void TimerExpired(void *context) override { m_->TimerExpired(context); }
+    cdm::Status Decrypt(const cdm::InputBuffer_2 &in, cdm::DecryptedBlock *out, cdm::StreamType) override {
+        if (in.encryption_scheme == cdm::EncryptionScheme::kCbcs) return cdm::kDecryptError;
+        cdm::InputBuffer_8 b = {};
+        b.data = in.data;
+        b.data_size = in.data_size;
+        b.key_id = in.key_id;
+        b.key_id_size = in.key_id_size;
+        uint8_t iv[16] = {}; /* the library copies 16 bytes in any case */
+        if (in.iv) memcpy(iv, in.iv, std::min((size_t) in.iv_size, sizeof(iv)));
+        b.iv = iv;
+        b.iv_size = sizeof(iv);
+        b.subsamples = in.subsamples;
+        b.num_subsamples = in.num_subsamples;
+        b.timestamp = in.timestamp;
+        b.is_video = 1; /* sound as well: nothing is decrypted in TVF's memory */
+        return m_->Decrypt(b, out);
+    }
+    /* the TV's pipeline decodes, not the module */
+    cdm::Status InitializeAudioDecoder(const cdm::AudioDecoderConfig_2 &) override { return cdm::kDecodeError; }
+    cdm::Status InitializeVideoDecoder(const cdm::VideoDecoderConfig_2 &) override { return cdm::kDecodeError; }
+    void DeinitializeDecoder(cdm::StreamType) override {}
+    void ResetDecoder(cdm::StreamType) override {}
+    cdm::Status DecryptAndDecodeFrame(const cdm::InputBuffer_2 &, cdm::VideoFrame *) override {
+        return cdm::kDecodeError;
+    }
+    cdm::Status DecryptAndDecodeSamples(const cdm::InputBuffer_2 &, cdm::AudioFrames *) override {
+        return cdm::kDecodeError;
+    }
+    void OnPlatformChallengeResponse(const cdm::PlatformChallengeResponse &r) override {
+        m_->OnPlatformChallengeResponse(r);
+    }
+    void OnQueryOutputProtectionStatus(cdm::QueryResult r, uint32_t links, uint32_t protection) override {
+        m_->OnQueryOutputProtectionStatus(r, links, protection);
+    }
+    void OnStorageId(uint32_t, const uint8_t *, uint32_t) override {}
+    void Destroy() override {
+        m_->Destroy();
+        delete this;
+    }
+
+private:
+    ~Module8() override {}
+    cdm::ContentDecryptionModule_8 *m_;
+    cdm::Host_11 *host_;
+};
+
+/* The table of webOS 4 has two entries more than Chromium's (see the header). If a
+ * firmware had them elsewhere, every later call would hit the wrong function, so
+ * compare one call before, one between and one behind them with the library's symbols. */
+bool table_of_webos4(void *library, void *module) {
+    static const struct {
+        int slot;
+        const char *name;
+    } known[] = {
+        {8, "_ZN5wvcdm27WvContentDecryptionModule_87DecryptERKN3cdm11InputBufferEPNS1_14DecryptedBlockE"},
+        {17, "_ZN5wvcdm27WvContentDecryptionModule_829OnQueryOutputProtectionStatusEN3cdm11QueryResultEjj"},
+        {19, "_ZN5wvcdm27WvContentDecryptionModule_87DestroyEv"},
+    };
+    void **table = *(void ***) module;
+    for (const auto &k : known)
+        if (table[k.slot] != dlsym(library, k.name)) return false;
+    return true;
+}
 
 } // namespace
 
@@ -294,6 +423,7 @@ void *get_host(int version, void *user) {
     tvf_cdm *c = (tvf_cdm *) user;
     if (version == cdm::Host_10::kVersion) return static_cast<cdm::Host_10 *>(&c->host);
     if (version == cdm::Host_11::kVersion) return static_cast<cdm::Host_11 *>(&c->host);
+    if (version == cdm::Host_8::kVersion) return static_cast<cdm::Host_8 *>(&c->host);
     return nullptr;
 }
 
@@ -568,6 +698,11 @@ const char *cdm_drm_type(const char *key_system) {
     return nullptr;
 }
 
+int cdm_svp_version(const char *key_system) {
+    Library *l = library_for(key_system);
+    return l && l->interface == cdm::ContentDecryptionModule_8::kVersion ? 30 : 40;
+}
+
 const char *cdm_key_system_for_uuid(const char *uuid) {
     if (!uuid) return nullptr;
     if (!strcasecmp(uuid, "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")) return "com.widevine.alpha";
@@ -604,11 +739,21 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
     mkdirs(c->dir);
     c->tasks = new Tasks();
     int64_t t0 = mt_now_ns();
-    void *m = l->create(cdm::ContentDecryptionModule_11::kVersion, key_system, (uint32_t) strlen(key_system), get_host, c);
-    c->version = 11;
-    if (!m) {
-        m = l->create(cdm::ContentDecryptionModule_10::kVersion, key_system, (uint32_t) strlen(key_system), get_host, c);
-        c->version = 10;
+    void *m = nullptr;
+    for (int v : {11, 10, 8}) {
+        if (v > l->interface) continue;
+        c->version = v;
+        m = l->create(v, key_system, (uint32_t) strlen(key_system), get_host, c);
+        if (m) break;
+    }
+    if (m && c->version == cdm::ContentDecryptionModule_8::kVersion) {
+        if (table_of_webos4(l->handle, m)) {
+            auto *m8 = static_cast<cdm::ContentDecryptionModule_8 *>(m);
+            m = static_cast<cdm::ContentDecryptionModule_11 *>(new Module8(m8, &c->host));
+        } else {
+            mt_log("[cdm] %s: unknown function table", l->path);
+            m = nullptr; /* not even Destroy() can be called safely */
+        }
     }
     if (!m) {
         snprintf(err, errn, "CreateCdmInstance(%s) rejected", key_system);

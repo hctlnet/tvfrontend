@@ -2,6 +2,7 @@
 #include "hbbweb.h"
 #include "i18n.h"
 
+#include "cdm.h"
 #include "egress.h"
 #include "fetch.h"
 #include "hbbdrm.h"
@@ -83,7 +84,7 @@ static char *g_drm_js;   /* res/hbbtv/drm.js */
 static int g_drm_used;   /* page has used the DRM agent or DRM data */
 static int g_hole;       /* renderer punches the video hole itself (features: video-hole) */
 static int g_can_media;  /* renderer can do media itself (features: media, WebKit patch 0009) */
-static int g_eme;        /* EME via TVF's CDM host (features: eme, libocdm in the bundle) */
+static int g_eme;        /* EME via TVF's CDM host (features: eme, libocdm in the bundle; Widevine in the TV) */
 static int g_native;     /* ... and does it: tvf-web --media, data to webmedia.c, media.js only in selective mode */
 
 static const char *jstr(const cJSON *o, const char *k) {
@@ -1007,7 +1008,8 @@ void hbbweb_init(const hbbweb_cfg *c, const hbbweb_actions *a, void (*wake)(void
             while (fgets(line, sizeof(line), f)) {
                 if (!strncmp(line, "video-hole", 10)) g_hole = 1;
                 if (!strncmp(line, "media", 5) && (line[5] == '\n' || !line[5])) g_can_media = 1;
-                if (!strncmp(line, "eme", 3) && (line[3] == '\n' || !line[3])) g_eme = 1;
+                if (!strncmp(line, "eme", 3) && (line[3] == '\n' || !line[3]))
+                    g_eme = cdm_supported("com.widevine.alpha"); /* the TV needs a library for it */
             }
             fclose(f);
         }

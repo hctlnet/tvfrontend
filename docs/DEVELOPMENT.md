@@ -470,7 +470,10 @@ are Chromium library CDMs (interface in `third_party/cdm`). Widevine
 (`/usr/lib/libwidevine-wrapper.so`, via `com.webos.service.widevine`) works from
 within the app; `Decrypt()` returns the sample for the secure video path (header
 `ibpi` in front of the unmodified data), which goes into the BUFFERSTREAM pipeline
-together with `option.drm.type` and `svpVersion`. PlayReady (`libplayreadycdm.so`) does not run in the
+together with `option.drm.type` and `svpVersion`. webOS 4 does not have this library yet. There TVF
+takes the one that LG's own browser uses, `/usr/lib/libwvcdm_shared.so`: it offers version 8 of the interface
+instead of 10 or 11, `cdm.cpp` puts it behind the newer one, and `svpVersion` is 30 instead of 40. TVF only
+announces EME to the pages if the TV has one of the two libraries. PlayReady (`libplayreadycdm.so`) does not run in the
 app process: the porting kit needs the secure partition and
 root-only devices (`/dev/lg/crypto0`); TVF therefore does not offer it for EME
 (`TVF_CDM_PLAYREADY=1` for experiments), and PlayReady stays with the OIPF DRM agent and
@@ -521,6 +524,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `tools/rdstest.c` | Check the RDS part on a PC: label, TP/TA and slides of the RDS streams of a TS file |
 | `tools/tatest.c` | Check when a traffic announcement switches the station and back (`src/app/ta.c`) |
 | `tools/relaytest.c` | Check on a PC what the relay hands out, and to whom (`src/net/relay.c`) |
+| `tools/cdmtest.cpp` | Check on a PC how the CDM host works with a Widevine library like the one of webOS 4 (`src/app/cdm.cpp`) |
 | `tools/uitest` | Render the UI on a PC (PNG), without SDL/TV |
 | `tools/webmedia-test` | Test bench for the WebKit media server and CDM host |
 | `tools/tsmuxtest.c` | Pack a TS file anew with `src/player/tsmux.c` (to check with ffmpeg) |

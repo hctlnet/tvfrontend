@@ -723,7 +723,7 @@ static int build_payload(wm_session *s, char *out, size_t cap) {
     ADD(",\"needAudio\":%s,\"queryPosition\":false,\"useDroppedFrameEvent\":true,\"seekMode\":\"keep-rate\"",
         aname ? "true" : "false");
     /* EME: the samples come from the CDM for the secure video path (like LG's
-     * browser and Kodi: drm.type + svpVersion 40 from webOS 5 on) */
+     * browser and Kodi: drm.type + svpVersion) */
     const char *drm = s->drm_ks[0] ? cdm_drm_type(s->drm_ks) : NULL;
     if (drm) ADD(",\"drm\":{\"type\":\"%s\"}", drm);
     if (strcmp(W.ctype, "none"))
@@ -742,7 +742,7 @@ static int build_payload(wm_session *s, char *out, size_t cap) {
         ADD(",\"ac3PlusInfo\":{\"channels\":%d,\"frequency\":%g}", a->channels, a->rate / 1000.0);
     ADD("},\"streamQualityInfo\":true,\"streamQualityInfoNonFlushable\":true,"
         "\"streamQualityInfoCorruptedFrame\":true,\"restartStreaming\":false");
-    if (drm) ADD(",\"svpVersion\":40");
+    if (drm) ADD(",\"svpVersion\":%d", cdm_svp_version(s->drm_ks));
     ADD(",\"bufferingCtrInfo\":{\"preBufferByte\":0,\"bufferMinLevel\":0,\"bufferMaxLevel\":0,"
         "\"qBufferLevelVideo\":0,\"qBufferLevelAudio\":0,"
         "\"srcBufferLevelVideo\":{\"minimum\":0,\"maximum\":%d},\"srcBufferLevelAudio\":{\"minimum\":0,\"maximum\":%d}}",
