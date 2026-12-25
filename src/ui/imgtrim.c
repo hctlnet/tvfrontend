@@ -4,6 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* How large the packed part of a picture may become while it is being decoded (set by load()). It
+ * can unpack to a thousand times the size of the file, whatever the header says about the picture. */
+static __thread size_t t_unpack_max;
+
+static void *unpack_realloc(void *p, size_t n) { return n <= t_unpack_max ? realloc(p, n) : NULL; }
+
 /* stb as a static copy: gcc reports unused functions only at the end of the file */
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic push
@@ -17,6 +23,9 @@
 #define STBI_NO_STDIO
 #define STBI_NO_HDR
 #define STBI_NO_LINEAR
+#define STBI_MALLOC(n) malloc(n)
+#define STBI_REALLOC(p, n) unpack_realloc(p, n)
+#define STBI_FREE(p) free(p)
 #include "stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_STATIC
@@ -54,26 +63,81 @@ static int fits(uint32_t w, uint32_t h) {
     return w > 0 && h > 0 && w <= IMG_MAX_SIDE && h <= IMG_MAX_SIDE && (uint64_t) w * h <= IMG_MAX_PIXELS;
 }
 
-int img_too_large(const uint8_t *in, size_t len) {
-    uint32_t w = 0, h = 0;
-    return in && img_dims(in, len, &w, &h) && !fits(w, h);
-}
-
 /* The pixels (R, G, B, A) of a PNG or JPEG of a size that is decoded, to be freed with
  * stbi_image_free(); NULL = not one, too large or not readable. The only place that decodes. */
 static uint8_t *load(const uint8_t *in, size_t len, int *w, int *h) {
     uint32_t iw = 0, ih = 0;
     int n = 0;
     if (!img_dims(in, len, &iw, &ih) || !fits(iw, ih)) return NULL;
+    /* at most 8 bytes per pixel and one more per row; an interlaced picture has more rows, and stb
+     * doubles its buffer when it is too small */
+    t_unpack_max = 2 * ((size_t) iw * ih * 8 + (size_t) ih * 16) + (64 << 10);
     return stbi_load_from_memory(in, (int) len, w, h, &n, 4);
 }
 
-int img_trim_png(const uint8_t *in, size_t len, uint8_t **out, size_t *out_len) {
-    *out = NULL;
-    *out_len = 0;
-    if (!in || len < 8 || len > 16u << 20 || memcmp(in, png_sig, 8) != 0) return 0;
+static size_t be32(const uint8_t *p) {
+    return (size_t) p[0] << 24 | (size_t) p[1] << 16 | (size_t) p[2] << 8 | p[3];
+}
+
+/* Only keeps the chunks that make up the picture and returns the new size. LVGL's decoder unpacks
+ * texts and colour profiles although nobody asks for them, and these can hold any amount of data as
+ * well. 0 = the file is not suitable for that decoder:
+ * - 16 bits per channel: it writes them into a buffer made for 8 (LVGL 9.5.0), beyond its end
+ * - another first chunk, as in Apple's variant
+ * - a wrong checksum, which stb does not look at */
+static size_t strip_png(uint8_t *d, size_t len) {
+    enum { FIRST, END = 4, OTHER };
+    static const char keep[OTHER][5] = {"IHDR", "PLTE", "tRNS", "IDAT", "IEND"};
+    if (memcmp(d + 12, keep[FIRST], 4) || d[24] > 8) return 0;
+    for (size_t in = 8, out = 8, n; len - in >= 12; in += n) {
+        n = be32(d + in);
+        if (n > len - in - 12) break;
+        uint8_t *type = d + in + 4;
+        int i = 0;
+        while (i < OTHER && memcmp(type, keep[i], 4)) i++;
+        if (i < OTHER && stbiw__crc32(type, (int) n + 4) != be32(type + 4 + n)) break;
+        n += 12;
+        if (i == OTHER) continue;
+        memmove(d + out, d + in, n);
+        out += n;
+        if (i == END) return out;
+    }
+    return 0;
+}
+
+/* w x h pixels, row by row `stride` pixels apart, scaled down by an integer factor until they fit
+ * into max_w x max_h: *w x *h pixels, to be freed by the caller. NULL = out of memory. */
+static uint8_t *shrink(const uint8_t *px, int stride, int *w, int *h, int max_w, int max_h) {
+    int f = 1;
+    while (*w / f > max_w || *h / f > max_h) f++;
+    int ow = *w / f, oh = *h / f;
+    uint8_t *o = ow > 0 && oh > 0 ? malloc((size_t) ow * (size_t) oh * 4) : NULL;
+    if (!o) return NULL;
+    for (int y = 0; y < oh; y++)
+        for (int x = 0; x < ow; x++) {
+            /* the average over f x f; transparent pixels do not count for the colour */
+            uint64_t c[3] = {0}, a = 0;
+            for (int dy = 0; dy < f; dy++) {
+                const uint8_t *p = px + ((size_t) (y * f + dy) * (size_t) stride + (size_t) x * f) * 4;
+                for (int dx = 0; dx < f; dx++, p += 4) {
+                    for (int i = 0; i < 3; i++) c[i] += (uint64_t) p[i] * p[3];
+                    a += p[3];
+                }
+            }
+            uint8_t *q = o + ((size_t) y * (size_t) ow + (size_t) x) * 4;
+            for (int i = 0; i < 3; i++) q[i] = (uint8_t) (a ? c[i] / a : 0);
+            q[3] = (uint8_t) (a / (uint64_t) (f * f));
+        }
+    *w = ow;
+    *h = oh;
+    return o;
+}
+
+int img_clean_png(uint8_t **data, size_t *len, int max_w, int max_h) {
+    const uint8_t *in = *data;
+    if (!in || *len < 33 || *len > 16u << 20 || memcmp(in, png_sig, 8) != 0) return 0;
     int w = 0, h = 0;
-    uint8_t *px = load(in, len, &w, &h);
+    uint8_t *px = load(in, *len, &w, &h);
     if (!px) return 0;
     /* reference: top left pixel; if it is transparent, only alpha counts */
     const uint8_t bg[4] = {px[0], px[1], px[2], px[3]};
@@ -93,22 +157,26 @@ int img_trim_png(const uint8_t *in, size_t len, uint8_t **out, size_t *out_len) 
             if (y > y1) y1 = y;
         }
     }
-    int ok = 0;
-    if (x1 >= x0 && y1 >= y0 && (x0 > 0 || y0 > 0 || x1 < w - 1 || y1 < h - 1)) {
-        int cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+    if (x1 < x0 || y1 < y0) x0 = y0 = 0, x1 = w - 1, y1 = h - 1; /* nothing but border */
+    int cw = x1 - x0 + 1, ch = y1 - y0 + 1, n = 0;
+    size_t left = cw == w && ch == h && w <= max_w && h <= max_h ? strip_png(*data, *len) : 0;
+    if (!left) { /* written anew */
         const uint8_t *start = px + ((size_t) y0 * (size_t) w + (size_t) x0) * 4;
-        int plen = 0;
-        unsigned char *png = stbi_write_png_to_mem(start, w * 4, cw, ch, 4, &plen);
-        if (png && plen > 0) {
-            *out = png; /* STBIW_MALLOC = malloc */
-            *out_len = (size_t) plen;
-            ok = 1;
+        uint8_t *small = cw > max_w || ch > max_h ? shrink(start, w, &cw, &ch, max_w, max_h) : NULL;
+        unsigned char *png = small ? stbi_write_png_to_mem(small, cw * 4, cw, ch, 4, &n)
+                                   : stbi_write_png_to_mem(start, w * 4, cw, ch, 4, &n);
+        free(small);
+        if (png && n > 0) {
+            free(*data);
+            *data = png; /* STBIW_MALLOC = malloc */
+            left = (size_t) n;
         } else {
             free(png);
         }
     }
     stbi_image_free(px);
-    return ok;
+    if (left) *len = left;
+    return left > 0;
 }
 
 int img_decode_jpeg(const uint8_t *in, size_t len, int max_w, int max_h, uint8_t **out, int *w, int *h) {
@@ -125,37 +193,16 @@ int img_decode(const uint8_t *in, size_t len, int max_w, int max_h, uint8_t **ou
     int iw = 0, ih = 0;
     uint8_t *px = load(in, len, &iw, &ih);
     if (!px) return 0;
-    /* scale down by an integer factor (average over f x f) until it fits into max_w x max_h */
-    int f = 1;
-    while (iw / f > max_w || ih / f > max_h) f++;
-    int ow = iw / f, oh = ih / f;
-    uint8_t *o = ow > 0 && oh > 0 ? malloc((size_t) ow * (size_t) oh * 4) : NULL;
-    if (!o) {
-        stbi_image_free(px);
-        return 0;
-    }
-    for (int y = 0; y < oh; y++)
-        for (int x = 0; x < ow; x++) {
-            unsigned r = 0, g = 0, b = 0, a = 0;
-            for (int dy = 0; dy < f; dy++) {
-                const uint8_t *p = px + ((size_t) (y * f + dy) * (size_t) iw + (size_t) x * f) * 4;
-                for (int dx = 0; dx < f; dx++, p += 4) {
-                    r += p[0];
-                    g += p[1];
-                    b += p[2];
-                    a += p[3];
-                }
-            }
-            unsigned d = (unsigned) (f * f);
-            uint8_t *q = o + ((size_t) y * (size_t) ow + (size_t) x) * 4;
-            q[0] = (uint8_t) (b / d); /* LVGL ARGB8888 in memory: B, G, R, A */
-            q[1] = (uint8_t) (g / d);
-            q[2] = (uint8_t) (r / d);
-            q[3] = (uint8_t) (a / d); /* (a JPEG has none: opaque) */
-        }
+    uint8_t *o = shrink(px, iw, &iw, &ih, max_w, max_h);
     stbi_image_free(px);
+    if (!o) return 0;
+    for (size_t i = 0; i < (size_t) iw * (size_t) ih; i++) { /* LVGL ARGB8888 in memory: B, G, R, A */
+        uint8_t r = o[i * 4];
+        o[i * 4] = o[i * 4 + 2];
+        o[i * 4 + 2] = r;
+    }
     *out = o;
-    *w = ow;
-    *h = oh;
+    *w = iw;
+    *h = ih;
     return 1;
 }

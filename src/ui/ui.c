@@ -140,28 +140,20 @@ static void fetch(job *j) {
     free(c);
 }
 
-/* PNG (channel logos): cut away the border (imgtrim.c); the result stays a PNG, LVGL decodes it as before when
- * drawing. Fetch thread - LVGL's lodepng belongs to the main thread. */
-static void trim_png(job *j) {
-    uint8_t *png = NULL;
-    size_t len = 0;
-    if (!img_trim_png(j->data, j->len, &png, &len)) return;
-    free(j->data);
-    j->data = png;
-    j->len = len;
-}
+#define SHOW_W 960 /* pictures are kept in half HD size at most, no view shows more */
+#define SHOW_H 540
 
-/* decode JPEG ourselves (stb can do progressive, LVGL's TJPGD cannot);
- * at most half HD size, no view shows more */
-static void decode_jpeg(job *j) {
+/* decode JPEG ourselves (stb can do progressive, LVGL's TJPGD cannot) */
+static int decode_jpeg(job *j) {
     uint8_t *px = NULL;
     int w = 0, h = 0;
-    if (!img_decode_jpeg(j->data, j->len, 960, 540, &px, &w, &h)) return;
+    if (!img_decode_jpeg(j->data, j->len, SHOW_W, SHOW_H, &px, &w, &h)) return 0;
     free(j->data);
     j->data = px;
     j->len = (size_t) w * (size_t) h * 4;
     j->raw_w = w;
     j->raw_h = h;
+    return 1;
 }
 
 static void *fetch_thread(void *arg) {
@@ -175,14 +167,13 @@ static void *fetch_thread(void *arg) {
         pthread_mutex_unlock(&g_jlock);
 
         fetch(j);
-        if (j->data && img_too_large(j->data, j->len)) {
-            /* not kept: what is not decoded here would go to LVGL's decoders as it is */
+        /* A PNG stays one (LVGL decodes it when it is drawn), a JPEG becomes pixels. Anything else,
+         * or what cannot be decoded, counts as not loaded: LVGL could not draw it either. */
+        if (j->data && !img_clean_png(&j->data, &j->len, SHOW_W, SHOW_H) && !decode_jpeg(j)) {
             free(j->data);
             j->data = NULL;
             j->len = 0;
         }
-        trim_png(j);
-        decode_jpeg(j);
 
         pthread_mutex_lock(&g_jlock);
         j->next = g_done;

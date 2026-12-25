@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * Channel logos: cut away a uniformly coloured or transparent border (like
- * sharp trim). Thread-safe (stb, without LVGL),
- * for the fetch threads of the user interface.
+ * Pictures from outside (logos, EPG images, slides): checked, decoded and made
+ * ready for LVGL. Thread-safe (stb, without LVGL), for the fetch threads of the
+ * user interface.
  */
 #pragma once
 
@@ -14,13 +14,11 @@
 #define IMG_MAX_SIDE 8192
 #define IMG_MAX_PIXELS ((uint64_t) 8 << 20)
 
-/* 1 = a PNG or JPEG whose header says a size that is not decoded. For data that goes on to
- * another decoder as it is (LVGL's), which has no limit of its own. */
-int img_too_large(const uint8_t *in, size_t len);
-
-/* PNG in, trimmed PNG in *out (malloc, to be freed by the caller).
- * 1 = trimmed, 0 = not a PNG, not readable or nothing to cut away. */
-int img_trim_png(const uint8_t *in, size_t len, uint8_t **out, size_t *out_len);
+/* Makes a PNG ready for LVGL's decoder, which has no limits of its own: decodes it once to see
+ * whether that works, cuts away a uniformly coloured or transparent border (like sharp trim), scales
+ * it down like img_decode() and leaves out everything but the picture. *data (malloc) may be
+ * replaced. 1 = ok, 0 = not a PNG (*data unchanged) or not readable: do not give it to LVGL. */
+int img_clean_png(uint8_t **data, size_t *len, int max_w, int max_h);
 
 /* JPEG (progressive too) -> pixels for LVGL (ARGB8888, byte order B,G,R,A) in
  * *out (malloc), scaled down by an integer factor to at most max_w x max_h.
