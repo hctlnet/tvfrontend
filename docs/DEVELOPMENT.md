@@ -478,7 +478,16 @@ LG's DRM service. Pages that choose the DRM system based on the device get Widev
 (`res/hbbtv/drm.js`): the capability list carries the Widevine DRMSystemID on all
 video profiles, also on the HEVC profiles of a UHD panel (ORF counts a profile without a
 DRMSystemID as PlayReady-capable), and Joyn gets its switch `__dev-drm-widevine` (otherwise LG → PlayReady).
-Testing without WebKit:
+
+Without EME, which is the normal case, protected videos play through LG's own player: the page hands its
+license address to the OIPF DRM agent, and the TV's PlayReady client fetches the license through the relay
+(`src/app/hbbdrm.c`, `res/hbbtv/drm.js`). Two things are needed for ORF ON. A list on ORF's server names the
+devices that may play protected videos in each of the app's two players, and it rules out the HbbTV player for
+LG TVs that report HbbTV/1.5 or newer, as TVF does; `drm.js` allows it. And the PlayReady client of webOS 4
+leaves `&amp;` in the license address, which the relay turns back into `&`. ORF's live section stays closed
+in this player, because ORF allows it for no device at all.
+
+Testing EME without WebKit:
 
     echo 'CDMTEST com.widevine.alpha https://cwip-shaka-proxy.appspot.com/no_auth <PSSH base64>' \
         | socat - UDP:<tv>:5556     # session, license, keys, Decrypt -> log [cdmtest]

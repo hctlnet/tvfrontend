@@ -39,6 +39,39 @@
   } catch (e) { /* no localStorage */ }
 })();
 
+/*
+ * ORF ON has two players, and a list on ORF's server says on which TVs each of them may
+ * play protected videos. LG TVs that report HbbTV/1.5 or newer, as TVF does, are meant to
+ * use the one that needs MSE and EME. Without EME only the HbbTV player is left, and the
+ * list does not allow it for them (message P0004). It does work, though: the agent below
+ * has the TV's DRM client fetch the license, and LG's pipeline plays the video. So allow it
+ * here. Reporting an older version would help as well, but the app has no login then.
+ */
+(function () {
+  if ((window.__HBBTV_FWD && window.__HBBTV_FWD.eme) || !/(^|\.)orf\.at$/.test(location.hostname)) return;
+  // calls fn once, as soon as the page sets obj[name]
+  function whenSet(obj, name, fn) {
+    if (obj[name]) { fn(obj[name]); return; }
+    Object.defineProperty(obj, name, {
+      configurable: true, enumerable: true,
+      get: function () { return undefined; },
+      set: function (v) {
+        Object.defineProperty(obj, name, { configurable: true, enumerable: true, writable: true, value: v });
+        if (v) fn(v);
+      }
+    });
+  }
+  whenSet(window, 'HbbTV', function (lib) {
+    whenSet(lib, 'Features', function (features) {
+      var isEnabled = features.isEnabled;
+      if (typeof isEnabled !== 'function') return;
+      features.isEnabled = function (id) {
+        return id === 'DRM_OIPF' || isEnabled.apply(this, arguments);
+      };
+    });
+  });
+})();
+
 (function () {
   'use strict';
   if (window.__tvfDrm || typeof HTMLObjectElement === 'undefined') return;
