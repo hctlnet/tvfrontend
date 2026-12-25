@@ -1249,6 +1249,12 @@ static void *feeder_main(void *arg) {
         feed_loop(s);
         if (s->failed) send_error(s, "decoder unloaded");
         s->resume = position(s);
+        /* While the page is paused the sinks deliver nothing, not even after a
+         * seek: until it plays again the old picture is better than none */
+        while (!s->gone && !s->failed && !s->playing && !ready_to_load(s)) {
+            tell_over(s);
+            timed_wait(&s->cond, &s->lock, 20);
+        }
         put_api(s);
         for (int i = 0; i < 2; i++) {
             if (!open_stream(s->st[i])) continue;
