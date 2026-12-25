@@ -36,7 +36,15 @@
 #define MAX_REQUEST (256 * 1024)
 #define MAX_HEADER (16 * 1024)
 #define MAX_OUT (32 << 20) /* uncollected replies per client */
+#define MAX_OUT_ALL (64 << 20) /* ... and of all clients together */
+#define KEEP_OUT (256 * 1024)  /* output buffer that a client keeps */
 #define MAX_JOBS 256       /* unprocessed requests (all clients) */
+/* What one request may ask for. A client sends a handful of calls at once, and the
+ * longest reply is the complete channel list with the events on air (a few MB). */
+#define MAX_BATCH 32
+#define MAX_REPLY (16 << 20)
+#define MAX_PROPS 64
+#define WORK_MS 15 /* per kodi_poll(): the main thread also feeds picture and sound */
 #define MAX_IMAGE (4 * 1024 * 1024)
 #define MAX_IMAGE_THREADS 6
 #define STATE_EVERY_MS 300
@@ -61,6 +69,7 @@ static int wake_pipe[2] = {-1, -1};
 static void (*wake_main)(void);
 static volatile int n_tcp; /* connected TCP clients (notifications are worthwhile) */
 static volatile int n_jobs; /* length of jobs */
+static size_t n_replies;    /* bytes in replies (qmu) */
 
 static int push(msg **head, msg **tail, uint32_t cid, int tcp, int ro, char *text) {
     msg *m = text ? calloc(1, sizeof(*m)) : NULL;
@@ -78,6 +87,19 @@ static int push(msg **head, msg **tail, uint32_t cid, int tcp, int ro, char *tex
     *tail = m;
     pthread_mutex_unlock(&qmu);
     return 1;
+}
+
+static size_t replies_waiting(void) {
+    pthread_mutex_lock(&qmu);
+    size_t n = n_replies;
+    pthread_mutex_unlock(&qmu);
+    return n;
+}
+
+static void replies_taken(size_t n) {
+    pthread_mutex_lock(&qmu);
+    n_replies -= n;
+    pthread_mutex_unlock(&qmu);
 }
 
 static msg *pop(msg **head, msg **tail) {
@@ -107,7 +129,11 @@ static int job(uint32_t cid, int tcp, int ro, char *text) {
 }
 
 static void reply(uint32_t cid, int tcp, char *text) {
-    push(&replies, &replies_tail, cid, tcp, 0, text);
+    size_t n = text ? strlen(text) : 0;
+    pthread_mutex_lock(&qmu);
+    n_replies += n;
+    pthread_mutex_unlock(&qmu);
+    if (!push(&replies, &replies_tail, cid, tcp, 0, text)) replies_taken(n);
     if (wake_pipe[1] >= 0) {
         char b = 1;
         ssize_t r = write(wake_pipe[1], &b, 1);
@@ -265,7 +291,10 @@ static int listen_on(int port) {
 }
 
 static void out_add(client *c, const char *s, size_t n) {
-    if (c->nout - c->oout + n > MAX_OUT) {
+    size_t all = n;
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].fd >= 0) all += clients[i].nout - clients[i].oout;
+    if (c->nout - c->oout + n > MAX_OUT || all > MAX_OUT_ALL) {
         c->overflow = 1;
         return;
     }
@@ -660,6 +689,7 @@ static void deliver_replies(void) {
                 http_respond(c, 200, "application/json", m->text, strlen(m->text));
             }
         }
+        replies_taken(strlen(m->text));
         free(m->text);
         free(m);
     }
@@ -792,6 +822,11 @@ static void *net_main(void *arg) {
                 }
                 if (c->oout == c->nout) {
                     c->oout = c->nout = 0;
+                    if (c->cout > KEEP_OUT) { /* after a long reply */
+                        free(c->out);
+                        c->out = NULL;
+                        c->cout = 0;
+                    }
                     if (c->close_after == 1) drop(c);
                 }
             }
@@ -849,11 +884,57 @@ typedef struct {
 } later;
 
 static later *cur_later; /* target of a deferred reply */
+static size_t reply_size; /* approximate size of the reply to the current request so far */
+
+/* approximate length of the resulting text (without escapes) */
+static size_t json_size(const cJSON *j) {
+    size_t n = 4;
+    if (j->string) n += strlen(j->string) + 3;
+    if (cJSON_IsString(j) && j->valuestring) n += strlen(j->valuestring);
+    const cJSON *i;
+    if (j->child) cJSON_ArrayForEach(i, j) n += json_size(i);
+    return n;
+}
+
+/* adds an entry to a list in the reply; 0 = the reply has become too large */
+static int add_entry(cJSON *arr, cJSON *item) {
+    reply_size += json_size(item);
+    cJSON_AddItemToArray(arr, item);
+    return reply_size <= MAX_REPLY;
+}
+
+/* Keeps each property only once. Otherwise, an endless list of the same names
+ * would be searched for every entry of the reply and could blow it up. */
+static void tidy_properties(cJSON *params) {
+    cJSON *old = cJSON_DetachItemFromObjectCaseSensitive(params, "properties");
+    if (!cJSON_IsArray(old)) {
+        cJSON_Delete(old);
+        return;
+    }
+    cJSON *list = cJSON_CreateArray();
+    int n = 0;
+    const cJSON *p, *q;
+    cJSON_ArrayForEach(p, old) {
+        if (!cJSON_IsString(p) || !p->valuestring) continue;
+        int known = 0;
+        cJSON_ArrayForEach(q, list) if (!strcmp(p->valuestring, q->valuestring)) known = 1;
+        if (known) continue;
+        cJSON_AddItemToArray(list, cJSON_CreateString(p->valuestring));
+        if (++n == MAX_PROPS) break;
+    }
+    cJSON_Delete(old);
+    cJSON_AddItemToObject(params, "properties", list);
+}
 
 static cJSON *fail(rpc_err *e, int code, const char *m) {
     e->code = code;
     snprintf(e->msg, sizeof(e->msg), "%s", m);
     return NULL;
+}
+
+static cJSON *too_large(rpc_err *e, cJSON *res) {
+    cJSON_Delete(res);
+    return fail(e, -32603, "Reply too large, ask for a part of it (limits)");
 }
 
 static const char *pstr(const cJSON *o, const char *k) {
@@ -942,7 +1023,9 @@ static cJSON *broadcast(const tvsrc_event *e, const cJSON *props) {
     uint32_t tid = 0;
     char ar[48] = "";
     int recording = 0;
-    int timer = tvrec_timer_of_event(e->id, &tid, ar, sizeof(ar), &recording);
+    int timer = 0; /* only when asked for: it searches all recordings */
+    if (has(props, "hastimer") || has(props, "hastimerrule") || has(props, "hasrecording") || has(props, "isrecording"))
+        timer = tvrec_timer_of_event(e->id, &tid, ar, sizeof(ar), &recording);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "broadcastid", e->id);
     cJSON_AddStringToObject(o, "label", e->title);
@@ -1037,7 +1120,7 @@ static uint32_t group_of(const cJSON *params, int *radio) {
     return cJSON_IsNumber(g) ? (uint32_t) g->valuedouble : 0;
 }
 
-static cJSON *get_channels(const cJSON *params) {
+static cJSON *get_channels(const cJSON *params, rpc_err *e) {
     int radio;
     uint32_t tag = group_of(params, &radio);
     /* radio channels only in "allradio", the TV groups without them */
@@ -1049,8 +1132,10 @@ static cJSON *get_channels(const cJSON *params) {
     const cJSON *props = cJSON_GetObjectItemCaseSensitive(params, "properties");
     cJSON *res = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(res, "channels");
-    for (int i = start; i < end; i++) cJSON_AddItemToArray(arr, channel_item(nums[i], props));
+    int ok = 1;
+    for (int i = start; i < end && ok; i++) ok = add_entry(arr, channel_item(nums[i], props));
     free(nums);
+    if (!ok) return too_large(e, res);
     limits(res, start, end - start, total);
     return res;
 }
@@ -1064,7 +1149,7 @@ static cJSON *get_channel_details(const cJSON *params, rpc_err *e) {
 }
 
 #define MAX_EVENTS 2000
-static cJSON *get_broadcasts(const cJSON *params) {
+static cJSON *get_broadcasts(const cJSON *params, rpc_err *e) {
     int num = (int) pnum(params, "channelid", 0);
     tvsrc_event *ev = malloc(sizeof(tvsrc_event) * MAX_EVENTS);
     int total = ev ? tvsrc_events(num, ev, MAX_EVENTS) : 0;
@@ -1074,9 +1159,11 @@ static cJSON *get_broadcasts(const cJSON *params) {
     cJSON *res = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(res, "broadcasts");
     cJSON *none = props ? NULL : cJSON_CreateArray();
-    for (int i = start; i < end; i++) cJSON_AddItemToArray(arr, broadcast(&ev[i], props ? props : none));
+    int ok = 1;
+    for (int i = start; i < end && ok; i++) ok = add_entry(arr, broadcast(&ev[i], props ? props : none));
     cJSON_Delete(none);
     free(ev);
+    if (!ok) return too_large(e, res);
     limits(res, start, end - start, total);
     return res;
 }
@@ -1138,15 +1225,18 @@ static cJSON *recording_item(const cJSON *r, const cJSON *props) {
     return o;
 }
 
-static cJSON *get_recordings(const cJSON *params) {
+static cJSON *get_recordings(const cJSON *params, rpc_err *e) {
     cJSON *all = tvrec_list(0);
     int total = cJSON_GetArraySize(all), start, end;
     range(params, total, &start, &end);
     const cJSON *props = cJSON_GetObjectItemCaseSensitive(params, "properties");
     cJSON *res = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(res, "recordings");
-    for (int i = start; i < end; i++) cJSON_AddItemToArray(arr, recording_item(cJSON_GetArrayItem(all, i), props));
+    int ok = 1;
+    const cJSON *r = start < end ? cJSON_GetArrayItem(all, start) : NULL;
+    for (int i = start; i < end && r && ok; i++, r = r->next) ok = add_entry(arr, recording_item(r, props));
     cJSON_Delete(all);
+    if (!ok) return too_large(e, res);
     limits(res, start, end - start, total);
     return res;
 }
@@ -1189,14 +1279,18 @@ static cJSON *get_timers(const cJSON *params, uint32_t only, rpc_err *e) {
     const cJSON *props = cJSON_GetObjectItemCaseSensitive(params, "properties");
     cJSON *res = cJSON_CreateObject(), *arr = only ? NULL : cJSON_AddArrayToObject(res, "timers");
     const cJSON *t;
-    int n = 0;
+    int n = 0, ok = 1;
     cJSON_ArrayForEach(t, all) {
         if (only && (uint32_t) pnum(t, "timerId", 0) != only) continue;
-        if (only) cJSON_AddItemToObject(res, "timerdetails", timer_item(t, props));
-        else cJSON_AddItemToArray(arr, timer_item(t, props));
         n++;
+        if (only) {
+            cJSON_AddItemToObject(res, "timerdetails", timer_item(t, props));
+            break;
+        }
+        if (!(ok = add_entry(arr, timer_item(t, props)))) break;
     }
     cJSON_Delete(all);
+    if (!ok) return too_large(e, res);
     if (only && !n) {
         cJSON_Delete(res);
         return fail(e, -32602, "Timer not found");
@@ -1613,11 +1707,11 @@ static cJSON *dispatch(const char *m, const cJSON *p, rpc_err *e) {
         return cJSON_Parse("[{\"playlistid\":0,\"type\":\"audio\"},{\"playlistid\":1,\"type\":\"video\"},"
                            "{\"playlistid\":2,\"type\":\"picture\"}]");
     if (!strcmp(m, "PVR.GetChannelGroups")) return get_channel_groups(p);
-    if (!strcmp(m, "PVR.GetChannels")) return get_channels(p);
+    if (!strcmp(m, "PVR.GetChannels")) return get_channels(p, e);
     if (!strcmp(m, "PVR.GetChannelDetails")) return get_channel_details(p, e);
-    if (!strcmp(m, "PVR.GetBroadcasts")) return get_broadcasts(p);
+    if (!strcmp(m, "PVR.GetBroadcasts")) return get_broadcasts(p, e);
     if (!strcmp(m, "PVR.GetBroadcastDetails")) return get_broadcast_details(p, e);
-    if (!strcmp(m, "PVR.GetRecordings")) return get_recordings(p);
+    if (!strcmp(m, "PVR.GetRecordings")) return get_recordings(p, e);
     if (!strcmp(m, "PVR.GetRecordingDetails")) return get_recording_details(p, e);
     if (!strcmp(m, "PVR.GetTimers")) return get_timers(p, 0, e);
     if (!strcmp(m, "PVR.GetTimerDetails")) {
@@ -1683,10 +1777,11 @@ static int read_only(const char *m) {
            !strcmp(m, "JSONRPC.Introspect");
 }
 
-static cJSON *handle_one(const cJSON *req, uint32_t cid, int tcp, int ro, int batch) {
+static cJSON *handle_one(cJSON *req, uint32_t cid, int tcp, int ro, int batch) {
     const char *method = pstr(req, "method");
     const cJSON *id = cJSON_GetObjectItemCaseSensitive(req, "id");
-    const cJSON *params = cJSON_GetObjectItemCaseSensitive(req, "params");
+    cJSON *params = cJSON_GetObjectItemCaseSensitive(req, "params");
+    if (cJSON_IsObject(params)) tidy_properties(params);
     if (strcmp(method, "JSONRPC.Ping") && strncmp(method, "Player.GetProperties", 20) &&
         strcmp(method, "Player.GetActivePlayers"))
         mt_log("[kodi] %s", method);
@@ -1703,6 +1798,8 @@ static cJSON *handle_one(const cJSON *req, uint32_t cid, int tcp, int ro, int ba
     cJSON *res;
     if (ro && !read_only(method)) {
         res = fail(&e, -32600, "only queries via GET, use POST");
+    } else if (reply_size > MAX_REPLY) {
+        res = fail(&e, -32603, "The reply to this request has become too large");
     } else {
         cur_later = l;
         res = dispatch(method, params, &e);
@@ -1765,15 +1862,19 @@ static cJSON *with_player(cJSON *item, int speed) {
     return d;
 }
 
+static uint32_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t) (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
 static void watch_state(void) {
     static struct {
         int what, ch, paused;
         uint32_t rec;
     } last;
     static uint32_t at;
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint32_t now = (uint32_t) (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    uint32_t now = now_ms();
     if (now - at < STATE_EVERY_MS) return;
     at = now;
     uint32_t rec = 0;
@@ -1798,37 +1899,78 @@ static void watch_state(void) {
     last.paused = paused;
 }
 
+/* The request being worked on; a batch may take several calls of kodi_poll() */
+static struct {
+    msg *m;
+    cJSON *req, *out;
+    cJSON *next; /* next call of a batch */
+} work;
+
+static cJSON *request_error(int code, const char *text) {
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddStringToObject(r, "jsonrpc", "2.0");
+    cJSON_AddNullToObject(r, "id");
+    cJSON *e = cJSON_AddObjectToObject(r, "error");
+    cJSON_AddNumberToObject(e, "code", code);
+    cJSON_AddStringToObject(e, "message", text);
+    return r;
+}
+
+/* handles the request, or the next call of a batch */
+static void work_step(void) {
+    msg *m = work.m;
+    cJSON *out;
+    if (!work.req) { /* a new one */
+        reply_size = 0;
+        work.req = cJSON_Parse(m->text);
+        if (cJSON_IsArray(work.req) && cJSON_GetArraySize(work.req) <= MAX_BATCH) {
+            work.out = cJSON_CreateArray();
+            work.next = work.req->child;
+        }
+    }
+    if (work.out) {
+        if (work.next) {
+            cJSON *one = handle_one(work.next, m->cid, m->tcp, m->ro, 1);
+            if (one) cJSON_AddItemToArray(work.out, one);
+            work.next = work.next->next;
+            if (work.next) return;
+        }
+        out = work.out;
+    } else if (!work.req) out = request_error(-32700, "Parse error");
+    else if (cJSON_IsArray(work.req)) out = request_error(-32600, "Too many calls in one request");
+    else out = handle_one(work.req, m->cid, m->tcp, m->ro, 0);
+    cJSON_Delete(work.req);
+    if (out == DEFER) {
+    } else if (out) {
+        reply(m->cid, m->tcp, cJSON_PrintUnformatted(out));
+        cJSON_Delete(out);
+    } else if (!m->tcp) {
+        reply(m->cid, 0, strdup("")); /* HTTP needs a reply */
+    }
+    free(m->text);
+    free(m);
+    memset(&work, 0, sizeof(work));
+}
+
+static msg *next_job(void) {
+    msg *m = pop(&jobs, &jobs_tail);
+    if (m) __atomic_sub_fetch(&n_jobs, 1, __ATOMIC_RELAXED);
+    return m;
+}
+
 void kodi_poll(void) {
     if (wake_pipe[1] < 0) return;
-    msg *m;
+    uint32_t start = now_ms();
     int any = 0;
-    while ((m = pop(&jobs, &jobs_tail)) != NULL) {
-        __atomic_sub_fetch(&n_jobs, 1, __ATOMIC_RELAXED);
+    while (work.m || (work.m = next_job()) != NULL) {
+        /* leave the rest to the next round: the main thread has other things to do,
+         * and the network thread has to take the replies first */
+        if ((any && now_ms() - start >= WORK_MS) || replies_waiting() > MAX_OUT) {
+            if (wake_main) wake_main();
+            break;
+        }
         any = 1;
-        cJSON *req = cJSON_Parse(m->text);
-        cJSON *out = NULL;
-        if (!req) {
-            out = cJSON_Parse("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}");
-        } else if (cJSON_IsArray(req)) {
-            out = cJSON_CreateArray();
-            const cJSON *r;
-            cJSON_ArrayForEach(r, req) {
-                cJSON *one = handle_one(r, m->cid, m->tcp, m->ro, 1);
-                if (one) cJSON_AddItemToArray(out, one);
-            }
-        } else {
-            out = handle_one(req, m->cid, m->tcp, m->ro, 0);
-        }
-        cJSON_Delete(req);
-        if (out == DEFER) {
-        } else if (out) {
-            reply(m->cid, m->tcp, cJSON_PrintUnformatted(out));
-            cJSON_Delete(out);
-        } else if (!m->tcp) {
-            reply(m->cid, 0, strdup("")); /* HTTP needs a reply */
-        }
-        free(m->text);
-        free(m);
+        work_step();
     }
     if (any && act.request) act.request();
     trusted_save();
