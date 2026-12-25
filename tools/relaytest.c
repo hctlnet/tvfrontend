@@ -27,12 +27,14 @@ void mt_log(const char *fmt, ...) { (void) fmt; }
 static char asked[9000], moved_to[300];
 static const char *body = "content", *type = "text/html";
 static size_t off;
+static enum { WHOLE, LENGTH, CHUNKS, KEPT_OPEN, SHORT, SHORT_CHUNK, TIMEOUT } end; /* how the answer ends */
 
 static int answer(const char *method, const char *url, http_conn *c) {
     snprintf(asked, sizeof(asked), "%s %s", method, url);
     memset(c, 0, sizeof(*c));
     c->status = 200;
-    c->content_length = -1;
+    c->content_length = end == LENGTH || end == KEPT_OPEN ? (long long) strlen(body) : end == SHORT ? 5000 : -1;
+    c->chunked = end == CHUNKS || end == SHORT_CHUNK;
     snprintf(c->content_type, sizeof(c->content_type), "%s", type);
     snprintf(c->url, sizeof(c->url), "%s", moved_to[0] ? moved_to : url);
     off = 0;
@@ -49,8 +51,9 @@ int http_request(const char *m, const char *url, const char *extra, const void *
 }
 const char *http_last_head(void) { return ""; }
 ssize_t http_read(http_conn *c, void *buf, size_t len) {
-    (void) c;
     size_t l = strlen(body) - off;
+    if (!l && end == CHUNKS) c->chunk_eof = 1;
+    if (!l && (end == KEPT_OPEN || end == TIMEOUT)) return -1;
     if (l > len) l = len;
     if (l > 1000) l = 1000;
     memcpy(buf, body + off, l);
@@ -264,6 +267,25 @@ int main(void) {
     snprintf(moved_to, sizeof(moved_to), "https://other.example:8443/m/x.mpd");
     manifest("manifest moved", "<BaseURL>|/v/|</BaseURL>", "https://other.example:8443");
     moved_to[0] = 0;
+
+    /* the server does not send everything */
+    static const struct {
+        const char *what;
+        int end, status;
+    } ends[] = {{"manifest with its length", LENGTH, 200},
+                {"manifest in chunks", CHUNKS, 200},
+                {"manifest, connection kept open", KEPT_OPEN, 200},
+                {"manifest shorter than announced", SHORT, 502},
+                {"manifest without the last chunk", SHORT_CHUNK, 502},
+                {"manifest with a timeout", TIMEOUT, 502}};
+    body = "<MPD></MPD>";
+    type = "application/dash+xml";
+    relay_url("http://cdn.example/a/x.mpd", u, sizeof(u));
+    for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+        end = ends[i].end;
+        check(ends[i].what, get("GET", strstr(u, "/r/")) == ends[i].status);
+    }
+    end = WHOLE;
 
     unlink("relaytest.tmp");
     printf("%d checks, %d failed\n", checks, failed);

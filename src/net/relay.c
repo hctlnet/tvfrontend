@@ -489,7 +489,10 @@ static void do_media(int fd, const char *method, const char *target, const char 
             }
             ssize_t r = http_read(&c, b + len, cap - len - 1);
             if (r <= 0) {
-                whole = 1;
+                /* the end, or the connection has broken off or timed out */
+                whole = c.chunked              ? c.chunk_eof
+                        : c.content_length >= 0 ? (long long) len >= c.content_length
+                                                : r == 0;
                 break;
             }
             len += (size_t) r;
