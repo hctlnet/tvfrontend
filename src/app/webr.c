@@ -6,6 +6,7 @@
 #include "prefs.h"
 #include "ui_sdl.h"
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -161,6 +162,20 @@ static char g_media_sock[64]; /* "" = WebKit without media (media.js) */
 
 void webr_set_media(const char *sock) { snprintf(g_media_sock, sizeof(g_media_sock), "%s", sock ? sock : ""); }
 
+/* The helper and WebKit's processes inherit whatever is open here, including
+ * the connection to the server. Not every library sets close-on-exec when it
+ * opens something, so do it for all descriptors just before the start */
+static void inherit_nothing(void) {
+    DIR *d = opendir("/proc/self/fd");
+    if (!d) return;
+    const struct dirent *e;
+    while ((e = readdir(d))) {
+        int fd = atoi(e->d_name), f = fd > 2 ? fcntl(fd, F_GETFD) : -1;
+        if (f >= 0 && !(f & FD_CLOEXEC)) fcntl(fd, F_SETFD, f | FD_CLOEXEC);
+    }
+    closedir(d);
+}
+
 int webr_start(const char *bundle, const char *data_dir, int w, int h) {
     if (g_sock >= 0) return 0;
     char run[512];
@@ -247,6 +262,7 @@ int webr_start(const char *bundle, const char *data_dir, int w, int h) {
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, child, 3);
     if (ep[1] >= 0) posix_spawn_file_actions_adddup2(&fa, ep[1], 2);
+    inherit_nothing();
     int r = posix_spawn(&g_pid, "/bin/sh", &fa, NULL, argv, envp);
     if (envp != environ) free(envp);
     posix_spawn_file_actions_destroy(&fa);
