@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Emulation of smp_api for the test bench (host): a "decoder" with its own
- * clock from Play() on, which accepts data up to 2 s ahead of the current frame
+ * clock from Play() on, which accepts data only up to some point ahead of the current frame
  * (otherwise BufferFull), reports FRAMEREADY with the frame's PTS every 40 ms,
  * ENDOFSTREAM at the end after pushEOS, and acknowledges Load/Unload like the real
  * pipeline. Its first picture is the one at ptsToDecode: with video that ends
  * before it, there is never one. Every call ends up in the log ("[smp] ..."),
  * and so does a gap in the sound.
  *
- * FEED_US: a Feed() takes this long.
+ * FEED_US: a Feed() takes this long. AHEAD_MS: how far ahead of the current frame it
+ * accepts data (default 2000); a real one may have taken all the sound that a page has loaded.
  */
 #include "smp_api.h"
 #include "log.h"
@@ -184,13 +185,16 @@ bool smp_api_set_rate(smp_api *a, double rate) {
 
 smp_feed_result smp_api_feed(smp_api *a, const void *data, unsigned size, int64_t pts_ns, int es, char *reply,
                              unsigned reply_len) {
-    static int us = -1;
-    if (us < 0) us = getenv("FEED_US") ? atoi(getenv("FEED_US")) : 0;
+    static int us = -1, ahead = 2000;
+    if (us < 0) {
+        us = getenv("FEED_US") ? atoi(getenv("FEED_US")) : 0;
+        if (getenv("AHEAD_MS")) ahead = atoi(getenv("AHEAD_MS"));
+    }
     if (us) usleep((useconds_t) us);
     pthread_mutex_lock(&a->lock);
     int64_t c = a->clock >= 0 ? a->clock : (a->first_v >= 0 ? a->first_v : pts_ns);
     if (a->clock < 0 && c < a->ptd) c = a->ptd; /* takes everything up to the first picture */
-    if (pts_ns > c + 2000 * MS) { /* more than 2 s ahead of the frame: full */
+    if (pts_ns > c + ahead * MS) { /* too far ahead of the frame: full */
         a->full++;
         pthread_mutex_unlock(&a->lock);
         if (reply && reply_len) reply[0] = 0;
