@@ -46,8 +46,8 @@ struct InputBuffer_8 {
   uint32_t reserved2;
   uint32_t reserved3;
 
-  // Added by webOS. TVF always sets it: the sample stays encrypted and gets the
-  // metadata for the secure path.
+  // Added by webOS. With 1 the sample stays encrypted and gets the metadata for
+  // the secure path. With 0, for sound, it comes back ready to play.
   uint32_t is_video;
 };
 static_assert(sizeof(void*) != 4 || (offsetof(InputBuffer_8, key_id) == 12 &&

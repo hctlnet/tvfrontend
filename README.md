@@ -215,8 +215,8 @@ HbbTV runs in a separate browser add-on package, `com.lsd.tvf.web` (large, ~120 
 Without it TVF works as usual, only the red button does nothing.
 
 The add-on plays the videos of the HbbTV pages itself, the protected ones with the TV's Widevine. If a TV
-has no Widevine library that fits, as on webOS 4, TVF uses the TV's own player instead. Should videos not
-play on your TV, try the other player: *Settings → HbbTV → Videos*. Update the add-on together with TVF.
+has no Widevine library that fits, TVF uses the TV's own player instead. Should videos not play on your
+TV, try the other player: *Settings → HbbTV → Videos*. Update the add-on together with TVF.
 
 The add-on ("TVF WebKit") is no app of its own: TVF starts it when a channel has an HbbTV app. It is
 hidden on purpose, so it appears in no app list on the TV, and `ares-install -l` does not list it

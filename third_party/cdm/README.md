@@ -25,10 +25,10 @@ its Chromium 53 does not have them:
   `OnQueryOutputProtectionStatus()`,
 - `InputBuffer` has three more fields, which the library does not read.
 
-`InputBuffer` ends with `is_video`, as in the published header. TVF always sets it,
-for sound as well: the library then returns the sample as it came, with metadata for
-the secure video path in front of it. The TV's pipeline recognizes no sound in that, so
-the pages only get this library for experiments (`cdm_supported()` in `cdm.cpp`).
+`InputBuffer` ends with `is_video`, as in the published header. TVF sets it for the
+picture: the library then returns the sample as it came, with metadata for the secure
+video path in front of it. For sound it is 0, as in LG's browser, and the library returns
+the sample ready to play.
 
 `cdm.cpp` compares the table with the library's symbols before it calls anything
 through it.

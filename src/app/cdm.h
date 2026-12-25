@@ -12,7 +12,8 @@
  * does not decrypt into normal memory: it returns the sample for
  * the secure video path (Widevine: data + appended SVP metadata), which
  * goes unchanged into the BUFFERSTREAM pipeline with option.drm - this is
- * also how LG's browser does it (and Kodi with inputstream.adaptive).
+ * also how LG's browser does it (and Kodi with inputstream.adaptive). The
+ * library of webOS 4 has no such path for sound and returns it ready to play.
  *
  * Instances are reference-counted: cdm_open hands out one reference (owner),
  * cdm_find_session another one (feeder); cdm_close closes the sessions
@@ -55,8 +56,7 @@ typedef struct {
     void (*closed)(void *user, const char *sid);
 } cdm_events;
 
-/* Library for the key system present, and good for picture and sound; no longer once it turned out
- * not to fit (cdm_open) */
+/* Library for the key system present; no longer once it turned out not to fit (cdm_open) */
 int cdm_supported(const char *key_system);
 /* The pipeline's option.drm.type ("WIDEVINE_MODULAR", "PLAYREADY"), NULL = unknown */
 const char *cdm_drm_type(const char *key_system);

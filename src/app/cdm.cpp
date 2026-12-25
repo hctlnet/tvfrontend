@@ -331,7 +331,7 @@ public:
         m_->RemoveSession(promise_id, sid, n);
     }
     void TimerExpired(void *context) override { m_->TimerExpired(context); }
-    cdm::Status Decrypt(const cdm::InputBuffer_2 &in, cdm::DecryptedBlock *out, cdm::StreamType) override {
+    cdm::Status Decrypt(const cdm::InputBuffer_2 &in, cdm::DecryptedBlock *out, cdm::StreamType type) override {
         if (in.encryption_scheme == cdm::EncryptionScheme::kCbcs) return cdm::kDecryptError;
         cdm::InputBuffer_8 b = {};
         b.data = in.data;
@@ -345,7 +345,9 @@ public:
         b.subsamples = in.subsamples;
         b.num_subsamples = in.num_subsamples;
         b.timestamp = in.timestamp;
-        b.is_video = 1; /* sound as well: nothing is decrypted in TVF's memory */
+        /* The picture stays encrypted, with metadata for the secure path. webOS 4 has no such
+         * path for sound: the library returns it ready to play, as it does to LG's browser. */
+        b.is_video = type == cdm::kStreamTypeVideo;
         return m_->Decrypt(b, out);
     }
     /* the TV's pipeline decodes, not the module */
@@ -697,12 +699,6 @@ int cdm_supported(const char *key_system) {
      * and the pipeline). TVF_CDM_PLAYREADY=1 offers it anyway (experiments). */
     if (is_playready(key_system) && !getenv("TVF_CDM_PLAYREADY")) return 0;
     Library *l = library_for(key_system);
-    /* The library of webOS 4 has a secure path for the picture only. LG's browser gets the
-     * sound back from it decrypted. TVF leaves the sound encrypted, but then the TV's
-     * pipeline recognizes none: a video whose sound is protected as well stays silent and
-     * does not go on after a pause (webOS 4.4, 25 Dec). So do not offer it either, the TV's
-     * player plays the protected videos there. TVF_CDM_WEBOS4=1 offers it (experiments). */
-    if (l && l->interface == cdm::ContentDecryptionModule_8::kVersion && !getenv("TVF_CDM_WEBOS4")) return 0;
     return l && l->usable();
 }
 

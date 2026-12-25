@@ -4,7 +4,8 @@
  *
  * The library is part of this program: version 8 of the interface with the function table of
  * webOS 4.4 (third_party/cdm). dlopen() and access() are replaced, so that cdm.cpp finds it
- * instead of the TV's. Nothing is decrypted, the module only writes down what it is called with.
+ * instead of the TV's. Nothing is decrypted, the module only writes down what it is called with,
+ * and marks the samples that the TV's library would return ready to play.
  *
  *   c++ -std=c++17 -O2 -Wall -Wextra -rdynamic -Wl,--wrap=dlopen,--wrap=access,--wrap=mkdir -Isrc/app -Isrc/core \
  *       -Ithird_party/cdm tools/cdmtest.cpp src/app/cdm.cpp -ldl -lpthread -o cdmtest && ./cdmtest
@@ -145,10 +146,12 @@ cdm::Status WvContentDecryptionModule_8::Decrypt(const cdm::InputBuffer_8 &in, c
     memcpy(last_iv, in.iv, sizeof(last_iv)); /* like the TV's library, whatever iv_size says */
     last_subs.assign(in.subsamples, in.subsamples + in.num_subsamples);
     if (in.key_id_size != 16 || memcmp(in.key_id, KEY, 16)) return cdm::kNoKey;
-    cdm::Buffer *b = host->Allocate(in.data_size + 4);
-    memcpy(b->Data(), "ibpi", 4);
-    memcpy(b->Data() + 4, in.data, in.data_size);
-    b->SetSize(in.data_size + 4);
+    /* the picture as it came, behind metadata for the secure path; sound without them, ready to play */
+    const uint32_t head = in.is_video ? 4 : 0;
+    cdm::Buffer *b = host->Allocate(in.data_size + head);
+    memcpy(b->Data(), "ibpi", head);
+    for (uint32_t i = 0; i < in.data_size; i++) b->Data()[head + i] = in.is_video ? in.data[i] : (uint8_t) ~in.data[i];
+    b->SetSize(in.data_size + head);
     out->SetDecryptedBuffer(b);
     out->SetTimestamp(in.timestamp);
     return cdm::kSuccess;
@@ -217,7 +220,10 @@ static int decrypt(tvf_cdm *c, int video, cdm_sample s) {
     uint8_t *out = nullptr;
     uint32_t n = 0;
     int r = cdm_decrypt(c, video, &s, DATA, sizeof(DATA), &out, &n);
-    if (r == 0) check("the sample comes back", n == sizeof(DATA) + 4 && !memcmp(out + 4, DATA, sizeof(DATA)));
+    const uint32_t head = video ? 4 : 0;
+    bool same = r == 0 && n == sizeof(DATA) + head && !memcmp(out, "ibpi", head);
+    for (uint32_t i = 0; same && i < sizeof(DATA); i++) same = out[head + i] == (video ? DATA[i] : (uint8_t) ~DATA[i]);
+    if (r == 0) check(video ? "the sample comes back as it was" : "the sample comes back ready to play", same);
     free(out);
     return r;
 }
@@ -225,9 +231,7 @@ static int decrypt(tvf_cdm *c, int video, cdm_sample s) {
 static void old_library() {
     char err[200] = "", sid[64] = "";
     has_old = true;
-    check("pages do not get it, because it has no secure path for sound", cdm_supported("com.widevine.alpha") == 0);
-    setenv("TVF_CDM_WEBOS4", "1", 1);
-    check("Widevine is there in an experiment", cdm_supported("com.widevine.alpha") == 1);
+    check("Widevine is there", cdm_supported("com.widevine.alpha") == 1);
     check("metadata of webOS 4", cdm_svp_version("com.widevine.alpha") == 30);
     tvf_cdm *c = cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err));
     check("opens", c && inits == 1 && refused.empty());
@@ -257,7 +261,7 @@ static void old_library() {
                        !memcmp(last_iv, iv, 16) && last.timestamp == s.pts_us);
     check("subsamples", last_subs.size() == 2 && last_subs[0].clear_bytes == 5 && last_subs[0].cipher_bytes == 16 &&
                             last_subs[1].clear_bytes == 0 && last_subs[1].cipher_bytes == 1);
-    check("sound stays encrypted as well", decrypt(c, 0, s) == 0 && last.is_video);
+    check("sound is no video for the library", decrypt(c, 0, s) == 0 && !last.is_video && last_subs.size() == 2);
     s.iv_len = 8;
     static const uint8_t half[16] = {0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5};
     check("vector of 8 bytes", decrypt(c, 1, s) == 0 && last.iv_size == 16 && !memcmp(last_iv, half, 16));
@@ -288,7 +292,6 @@ static void old_library() {
 static void unknown_table() {
     char err[200] = "";
     has_old = other_table = true;
-    setenv("TVF_CDM_WEBOS4", "1", 1);
     check("does not open", !cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err)) && err[0]);
     check("calls nothing", destroyed == 0 && !message.size());
     check("counts as missing from then on", cdm_supported("com.widevine.alpha") == 0);
@@ -301,9 +304,7 @@ static void both_libraries() {
     check("it does not fit", !cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err)) &&
                                  refused == std::vector<int>({11, 10, 8}));
     refuse = false;
-    check("the older one is no replacement for the pages", cdm_supported("com.widevine.alpha") == 0);
-    setenv("TVF_CDM_WEBOS4", "1", 1);
-    check("it takes its place in an experiment",
+    check("the older one takes its place",
           cdm_supported("com.widevine.alpha") == 1 && cdm_svp_version("com.widevine.alpha") == 30);
     tvf_cdm *c = cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err));
     check("and opens", c != nullptr);
