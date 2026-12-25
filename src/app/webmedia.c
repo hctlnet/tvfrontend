@@ -930,7 +930,16 @@ static int svp_prepare(wm_stream *st, const item *it, svp_job *j) {
     p += kidl;
     snprintf(j->sid, sizeof(j->sid), "%.*s", (int) sidl, (const char *) p);
     p += sidl;
-    j->subs = malloc(nsubs ? nsubs * 8 : 8);
+    /* the map comes from the page's media file: it must cover the unit exactly,
+     * because the CDM's library relies on that */
+    uint64_t covered = 0;
+    for (uint32_t i = 0; i < nsubs * 2; i++) {
+        uint32_t n;
+        memcpy(&n, p + i * 4, 4);
+        covered += n;
+    }
+    if (!nsubs || covered != it->len) return 0;
+    j->subs = malloc(nsubs * 8);
     if (!j->subs) return 0;
     memcpy(j->subs, p, nsubs * 8);
     j->cs.scheme = it->crypto[0] == 2 ? 2 : 1;
