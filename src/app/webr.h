@@ -45,7 +45,9 @@ int webr_running(void);
 void webr_stop(void);
 
 /* Commands (only while it is running; discarded otherwise) */
-void webr_load(const char *url, const char *user_agent, const char *proxy);
+/* Returns the number of this load, which comes back as "load" with the events
+ * about it (not from the bundle released with TVF 1.0.0) */
+int webr_load(const char *url, const char *user_agent, const char *proxy);
 void webr_key(int dom_code); /* pressed and released */
 /* Pointer in page coordinates: type "move", "down", "up", "leave" */
 void webr_pointer(const char *type, double x, double y);

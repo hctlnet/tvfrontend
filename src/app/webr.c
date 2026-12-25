@@ -299,13 +299,16 @@ static void send_json(cJSON *j) {
     cJSON_Delete(j);
 }
 
-void webr_load(const char *url, const char *user_agent, const char *proxy) {
+int webr_load(const char *url, const char *user_agent, const char *proxy) {
+    static int last;
     cJSON *j = cJSON_CreateObject();
     cJSON_AddStringToObject(j, "cmd", "load");
+    cJSON_AddNumberToObject(j, "id", ++last);
     cJSON_AddStringToObject(j, "url", url);
     if (user_agent && *user_agent) cJSON_AddStringToObject(j, "userAgent", user_agent);
     if (proxy) cJSON_AddStringToObject(j, "proxy", proxy);
     send_json(j);
+    return last;
 }
 
 void webr_key(int code) {

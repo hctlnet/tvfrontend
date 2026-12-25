@@ -62,6 +62,7 @@ static struct {
     uint32_t red_replayed_at; /* Red passed on to the starting app (undo window) */
     uint32_t back_times[3];
     int layer;        /* image is placed in the UI */
+    int load;         /* number of the current load (webr_load) */
     int vrect[4];     /* last reported video window (skip repetitions) */
 } S;
 
@@ -181,7 +182,7 @@ void hbbweb_close(const char *why) {
     show_layer(0);
     if (webr_running()) {
         webr_clear_user_scripts();
-        webr_load("about:blank", NULL, NULL);
+        S.load = webr_load("about:blank", NULL, NULL);
     }
     if (was_visible) {
         memset(S.vrect, 0, sizeof(S.vrect));
@@ -361,7 +362,7 @@ static void load_app(const char *url) {
     char px[200] = "";
     if (relay_port()) snprintf(px, sizeof(px), "http://127.0.0.1:%d", relay_port());
     else if (cfg.proxy[0]) snprintf(px, sizeof(px), "%s", cfg.proxy);
-    webr_load(S.url, cfg.user_agent, px);
+    S.load = webr_load(S.url, cfg.user_agent, px);
     webr_visible(1);
     mt_log("[hbbweb] loading %s (proxy %s)", S.url, px[0] ? px : "direct");
 }
@@ -910,9 +911,21 @@ static void on_msg(const cJSON *m) {
     }
 }
 
+static void unreachable(void) {
+    if (!S.visible) return;
+    if (!quiet()) osd_message(_("HbbTV page not reachable"), 3000, 1);
+    hbbweb_close("load error");
+}
+
 static void on_event(const cJSON *ev) {
     const char *e = jstr(ev, "event");
     if (!e) return;
+    /* a late event about the previous page says nothing about this one */
+    int load = (int) jnum(ev, "load", 0);
+    if (load && load != S.load) {
+        mt_log("[hbbweb] %s about an earlier page: %s", e, jstr(ev, "url") ? jstr(ev, "url") : "");
+        return;
+    }
     if (!strcmp(e, "ready") || !strcmp(e, "buffers")) {
         try_start();
     } else if (!strcmp(e, "msg")) {
@@ -920,15 +933,19 @@ static void on_event(const cJSON *ev) {
     } else if (!strcmp(e, "console")) {
         mt_log("[web:js] %.1900s", jstr(ev, "text") ? jstr(ev, "text") : "");
     } else if (!strcmp(e, "loaded")) {
-        mt_log("[hbbweb] loaded %s", jstr(ev, "url") ? jstr(ev, "url") : "");
+        int status = (int) jnum(ev, "status", 0);
+        mt_log("[hbbweb] loaded %s (%d)", jstr(ev, "url") ? jstr(ev, "url") : "", status);
+        /* an HTTP error without a page: the user would be left with an invisible
+         * page that takes the keys. This is also how the relay reports that it
+         * cannot reach the server */
+        if (status >= 400 && jnum(ev, "size", -1) == 0) unreachable();
     } else if (!strcmp(e, "loadFailed")) {
         const char *err = jstr(ev, "error"), *u = jstr(ev, "url");
         mt_log("[hbbweb] load error %s: %s", u ? u : "", err ? err : "");
-        /* the rejected first response of an HbbTV page (content type) is not an error */
-        if (S.visible && !S.layer && u && !strcmp(u, S.url) && err && !strstr(err, "interrupted")) {
-            if (!quiet()) osd_message(_("HbbTV page not reachable"), 3000, 1);
-            hbbweb_close("load error");
-        }
+        /* The bundle released with TVF 1.0.0 (without "load") also reports the
+         * rejected first response of an HbbTV page (content type), which is not
+         * an error */
+        if (load || (!S.layer && u && !strcmp(u, S.url) && err && !strstr(err, "interrupted"))) unreachable();
     } else if (!strcmp(e, "tlsError")) {
         mt_log("[hbbweb] TLS error %s (flags %d)", jstr(ev, "url") ? jstr(ev, "url") : "", (int) jnum(ev, "flags", 0));
         if (S.visible) {
