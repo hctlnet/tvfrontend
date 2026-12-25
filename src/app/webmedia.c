@@ -92,7 +92,7 @@ struct wm_session;
 typedef struct {
     struct wm_session *s;
     int gen;
-    volatile int unloaded;
+    int unloaded; /* flag_set/flag_get */
 } cbctx;
 
 typedef struct wm_stream {
@@ -163,9 +163,9 @@ typedef struct wm_session {
     int64_t base, eos_pushed_at;
     char loaded_codec[2][8];
     /* pipeline events */
-    volatile int64_t frame_pts; /* PTS of the last shown frame (pipeline time), -1 = none */
-    volatile int64_t frame_at;  /* when frame_pts last moved (ns), 0 = never yet */
-    volatile int load_completed, got_eos;
+    int64_t frame_pts; /* atomic: PTS of the last shown frame (pipeline time), -1 = none */
+    int64_t frame_at;  /* atomic: when frame_pts last changed (ns), 0 = not yet */
+    int load_completed, got_eos; /* flag_set/flag_get */
 } wm_session;
 
 static struct {
@@ -180,6 +180,10 @@ static struct {
 } W = {.lfd = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .ctype = "LIVE"};
 
 static int64_t now_ns(void) { return mt_now_ns(); }
+
+/* what the pipeline's callbacks report from a thread of the TV's library */
+static void flag_set(int *f, int v) { __atomic_store_n(f, v, __ATOMIC_RELEASE); }
+static int flag_get(const int *f) { return __atomic_load_n(f, __ATOMIC_ACQUIRE); }
 
 static void wake(void) {
     if (W.wake) W.wake();
@@ -648,17 +652,17 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
     cbctx *ctx = user;
     wm_session *s = ctx->s;
     if (type == SMP_EV_UNLOADCOMPLETED) {
-        ctx->unloaded = 1;
+        flag_set(&ctx->unloaded, 1);
         return;
     }
     if (ctx->gen != __atomic_load_n(&s->gen, __ATOMIC_ACQUIRE)) return;
     switch (type) {
     case SMP_EV_FRAMEREADY:
-        if (num != s->frame_pts) s->frame_at = mt_now_ns();
-        s->frame_pts = num;
+        if (num != __atomic_load_n(&s->frame_pts, __ATOMIC_RELAXED)) __atomic_store_n(&s->frame_at, mt_now_ns(), __ATOMIC_RELAXED);
+        __atomic_store_n(&s->frame_pts, num, __ATOMIC_RELAXED);
         return;
     case SMP_EV_LOADCOMPLETED:
-        s->load_completed = 1;
+        flag_set(&s->load_completed, 1);
         mt_log("[webmedia] %s: LOADCOMPLETED", s->key);
         break;
     case SMP_EV_PLAYING:
@@ -668,7 +672,7 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
         mt_log("[webmedia] %s: PAUSED", s->key);
         break;
     case SMP_EV_ENDOFSTREAM:
-        s->got_eos = 1;
+        flag_set(&s->got_eos, 1);
         mt_log("[webmedia] %s: ENDOFSTREAM", s->key);
         break;
     case SMP_EV_STR_VIDEO_INFO: {
@@ -855,7 +859,8 @@ static void put_api(wm_session *s) {
     pthread_mutex_lock(&s->lock);
     while (s->req_release) timed_wait(&s->cond, &s->lock, 100);
     s->loaded = s->play_issued = s->fed_any = s->eos_pushed = s->ended = 0;
-    s->load_completed = s->got_eos = 0;
+    flag_set(&s->load_completed, 0);
+    flag_set(&s->got_eos, 0);
     s->end = NO_TIME;
     __atomic_store_n(&s->frame_pts, -1, __ATOMIC_RELAXED);
     __atomic_store_n(&s->frame_at, 0, __ATOMIC_RELAXED);
@@ -1086,7 +1091,7 @@ static void feed_loop(wm_session *s) {
             next_pos = now + POS_MS * MS;
         }
         /* play/pause like WebKit */
-        if (s->playing && !s->play_issued && (s->load_completed || s->fed_any)) {
+        if (s->playing && !s->play_issued && (flag_get(&s->load_completed) || s->fed_any)) {
             double speed = s->st[s->in_pipe[1]]->speed;
             pthread_mutex_unlock(&s->lock);
             int ok = smp_api_play(s->api);
@@ -1154,14 +1159,15 @@ static void feed_loop(wm_session *s) {
         /* ... or it has everything and still never shows a picture */
         int blank = s->in_pipe[1] && s->playing && s->play_issued && !frame_at &&
                     now - s->eos_pushed_at > NO_PICTURE_MS * MS && now - s->played_at > NO_PICTURE_MS * MS;
-        if (s->eos_pushed && !s->ended && (s->got_eos || (stalled && at_end) || blank)) {
+        int eos = flag_get(&s->got_eos);
+        if (s->eos_pushed && !s->ended && (eos || (stalled && at_end) || blank)) {
             s->ended = 1;
             if (end != NO_TIME) pos = end > s->wanted ? end : s->wanted;
             s->end = pos;
             if (pos != NO_TIME) send_pos(s, pos);
             for (int i = 0; i < 2; i++)
                 if (open_stream(s->st[i])) send_msg(s->st[i], T_EOSDONE, &s->st[i]->epoch, 4);
-            mt_log("[webmedia] %s: end at %.3f s%s", s->key, pos / 1e9, s->got_eos ? "" : " (without ENDOFSTREAM)");
+            mt_log("[webmedia] %s: end at %.3f s%s", s->key, pos / 1e9, eos ? "" : " (without ENDOFSTREAM)");
         }
         timed_wait(&s->cond, &s->lock, 10);
     }
@@ -1274,11 +1280,11 @@ static void release_api(wm_session *s) {
         int64_t t = now_ns();
         if (loaded) {
             smp_api_unload(api);
-            while (ctx && !ctx->unloaded && now_ns() - t < 1000 * MS) usleep(5000);
+            while (ctx && !flag_get(&ctx->unloaded) && now_ns() - t < 1000 * MS) usleep(5000);
         }
         smp_api_destroy(api);
         mt_log("[webmedia] %s: pipeline torn down after %.1f ms%s", s->key, (now_ns() - t) / 1e6,
-               loaded && ctx && !ctx->unloaded ? " (without UNLOADCOMPLETED)" : "");
+               loaded && ctx && !flag_get(&ctx->unloaded) ? " (without UNLOADCOMPLETED)" : "");
     }
     free(ctx);
     pthread_mutex_lock(&s->lock);
