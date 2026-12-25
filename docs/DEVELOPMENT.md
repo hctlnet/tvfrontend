@@ -476,8 +476,8 @@ root-only devices (`/dev/lg/crypto0`); TVF therefore does not offer it for EME
 (`TVF_CDM_PLAYREADY=1` for experiments), and PlayReady stays with the OIPF DRM agent and
 LG's DRM service. Pages that choose the DRM system based on the device get Widevine
 (`res/hbbtv/drm.js`): the capability list carries the Widevine DRMSystemID on all
-video profiles (ORF also counts a profile without a DRMSystemID as PlayReady-capable),
-and Joyn gets its switch `__dev-drm-widevine` (otherwise LG → PlayReady).
+video profiles, also on the HEVC profiles of a UHD panel (ORF counts a profile without a
+DRMSystemID as PlayReady-capable), and Joyn gets its switch `__dev-drm-widevine` (otherwise LG → PlayReady).
 Testing without WebKit:
 
     echo 'CDMTEST com.widevine.alpha https://cwip-shaka-proxy.appspot.com/no_auth <PSSH base64>' \

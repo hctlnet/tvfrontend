@@ -111,6 +111,11 @@
     var a = ' type="video/mp4"' + (dash ? ' transport="dash"' : '') + (drm ? ' DRMSystemID="' + DRMID + '"' : '') + '/>';
     return '<video_profile name="MP4_AVC_SD_25_HEAAC"' + a + '<video_profile name="MP4_AVC_HD_25_HEAAC"' + a;
   }
+  // the HEVC profiles of polyfill.js (UHD panel) name no DRM system
+  function hevc() {
+    var x = (window.__HBBTV_FWD && window.__HBBTV_FWD.uhd && window.__HBBTV_HEVC_CAPS) || '';
+    return EME ? x.replace(/<video_profile /g, '<video_profile DRMSystemID="' + DRMID + '" ') : x;
+  }
   var caps = null;
   try {
     Object.defineProperty(proto, 'xmlCapabilities', {
@@ -123,7 +128,7 @@
             '<audio_profile name="MP4_HEAAC" type="audio/mp4" transport="dash" DRMSystemID="' + DRMID + '"/>' +
             (EME ? video(false, true) + video(true, true)
                  : video(false, false) + video(true, false) + video(true, true)) +
-            (window.__HBBTV_FWD && window.__HBBTV_FWD.uhd ? (window.__HBBTV_HEVC_CAPS || '') : '') +
+            hevc() +
             '<drm DRMSystemID="' + DRMID + '">MP4_CENC</drm></profilelist>', 'text/xml');
         return caps;
       }, configurable: true
