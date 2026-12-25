@@ -187,6 +187,13 @@ int main(void) {
     check("query without a path", get("GET", strstr(u, "/r/")) == 200 && !strcmp(asked, "GET http://cdn.example/?x"));
     relay_license_url("https://lic.example/rights", v, sizeof(v));
     check("licence", get("POST", strstr(v, "/l/")) == 200 && !strcmp(asked, "POST https://lic.example/rights"));
+    relay_license_url("https://lic.example/rights?a=1&b=2&c", t, sizeof(t));
+    check("licence, plain query", get("POST", strstr(t, "/l/")) == 200 &&
+                                      !strcmp(asked, "POST https://lic.example/rights?a=1&b=2&c"));
+    /* webOS 4 leaves the address as it was in the XML */
+    relay_license_url("https://lic.example/rights?a=1&amp;b=2&amp;c", t, sizeof(t));
+    check("licence, query as in the XML", get("POST", strstr(t, "/l/")) == 200 &&
+                                              !strcmp(asked, "POST https://lic.example/rights?a=1&b=2&c"));
     relay_url("ftp://cdn.example/x", u, sizeof(u));
     check("no address for another scheme", !u[0]);
     memset(big, 'a', sizeof(big) - 1);

@@ -551,6 +551,18 @@ static void log_block(const char *tag, const char *data, size_t len) {
     }
 }
 
+/* The DRM client of webOS 4 takes the license address out of the initiator as it stands in
+ * the XML, with "&amp;" for every "&". The license server would then find only the first
+ * parameter of the query (ORF: 403 "Token missing"). */
+static void plain_ampersands(char *s) {
+    char *o = s;
+    for (; *s; s++) {
+        *o++ = *s;
+        if (!strncmp(s, "&amp;", 5)) s += 4;
+    }
+    *o = 0;
+}
+
 /* http://127.0.0.1:<port>/l/<key>/<base64url(scheme://host)>/<path>: POST of the
  * TV's DRM client (PlayReady challenge) to scheme://host/<path> according to the
  * egress rules, request (header, body) and response (status, header, body)
@@ -568,6 +580,7 @@ static void do_license(int fd, const char *method, const char *target, const cha
         reply(fd, 414, "URI Too Long");
         return;
     }
+    plain_ampersands(url);
     char clen_s[32], ctype[160], soap[300], ua[300], accept[160];
     header(head, "Content-Length", clen_s, sizeof(clen_s));
     header(head, "Content-Type", ctype, sizeof(ctype));
