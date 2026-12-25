@@ -8,6 +8,10 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -17,14 +21,17 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define HEAD_MAX 16384
 #define MPD_MAX (4u << 20)
+#define ORIGIN_MAX 256  /* scheme://host:port */
+#define ADDRESS_MAX 448 /* the relay's address for a server */
+#define URL_MAX 4096    /* as in http.c */
 
 static int g_port;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static char g_last_origin[256]; /* for root-relative paths from manifests */
 
 /* files for /f/<name> (relay_add_file) */
 #define FILES_MAX 8
@@ -75,23 +82,72 @@ static int b64url_dec(const char *in, size_t len, char *out, size_t n) {
     return 0;
 }
 
-void relay_url(const char *url, char *out, size_t n) {
-    out[0] = 0;
-    if (!g_port) return;
-    const char *hs = strstr(url, "://");
-    if (!hs) return;
-    const char *path = strchr(hs + 3, '/');
-    char origin[256], enc[400];
-    snprintf(origin, sizeof(origin), "%.*s", (int) (path ? path - url : (long) strlen(url)), url);
-    b64url_enc(origin, enc, sizeof(enc));
-    snprintf(out, n, "http://127.0.0.1:%d/r/%s%s", g_port, enc, path ? path : "/");
+/* The addresses for the media server and the DRM client contain a key:
+ *   /r/<key>/<base64url(scheme://host)>/<path>
+ * It is derived from a random number chosen at the start and from the server
+ * that the address leads to, so an address is only good for that server. A page
+ * cannot make one itself. It may get to see one, because a licence server finds
+ * its own address in the request of the DRM client, but that one opens nothing
+ * else. */
+#define KEY_LEN 32
+static unsigned char g_secret[32];
+
+static void make_key(char kind, const char *origin, char key[KEY_LEN + 1]) {
+    unsigned char mac[EVP_MAX_MD_SIZE];
+    unsigned int n = 0;
+    char msg[ORIGIN_MAX + 2];
+    int l = snprintf(msg, sizeof(msg), "%c%s", kind, origin);
+    HMAC(EVP_sha256(), g_secret, sizeof(g_secret), (const unsigned char *) msg, (size_t) l, mac, &n);
+    for (int i = 0; i < KEY_LEN / 2; i++) snprintf(key + 2 * i, 3, "%02x", mac[i]);
 }
 
-void relay_license_url(const char *url, char *out, size_t n) {
-    relay_url(url, out, n);
-    char *r = strstr(out, "/r/");
-    if (r) r[1] = 'l';
+/* the relay's address for a server, without a slash at the end; 0 = ok */
+static int origin_address(char kind, const char *origin, char *out, size_t n) {
+    char enc[ORIGIN_MAX * 4 / 3 + 8], key[KEY_LEN + 1];
+    b64url_enc(origin, enc, sizeof(enc));
+    make_key(kind, origin, key);
+    int l = snprintf(out, n, "http://127.0.0.1:%d/%c/%s/%s", g_port, kind, key, enc);
+    return l > 0 && (size_t) l < n ? 0 : -1;
 }
+
+/* length of "scheme://host[:port]" at the start of an address, 0 = none */
+static size_t origin_length(const char *url, size_t n) {
+    size_t s = 0;
+    if (n > 7 && !strncasecmp(url, "http://", 7)) s = 7;
+    else if (n > 8 && !strncasecmp(url, "https://", 8)) s = 8;
+    size_t i = s;
+    while (i < n && url[i] != '/' && url[i] != '?' && url[i] != '#') i++;
+    return s && i > s && i < ORIGIN_MAX ? i : 0;
+}
+
+static void address_for(char kind, const char *url, char *out, size_t n) {
+    char origin[ORIGIN_MAX], pre[ADDRESS_MAX];
+    size_t ol = origin_length(url, strlen(url));
+    out[0] = 0;
+    if (!g_port || !ol) return;
+    memcpy(origin, url, ol);
+    origin[ol] = 0;
+    if (origin_address(kind, origin, pre, sizeof(pre)) != 0) return;
+    int l = snprintf(out, n, "%s%s%s", pre, url[ol] == '/' ? "" : "/", url + ol);
+    if (l < 0 || (size_t) l >= n) out[0] = 0; /* cut short, it would be the address of something else */
+}
+
+/* /r/<key>/<origin>/<path>, /l/...: the server that the address was made for, and the path on it; 0 = ok */
+static int parse_address(const char *target, char origin[ORIGIN_MAX], const char **path) {
+    const char *key = target + 3, *enc = key + KEY_LEN + 1;
+    char want[KEY_LEN + 1];
+    if (strlen(key) <= KEY_LEN || key[KEY_LEN] != '/') return -1;
+    size_t el = strcspn(enc, "/");
+    if (b64url_dec(enc, el, origin, ORIGIN_MAX) != 0) return -1;
+    make_key(target[1], origin, want);
+    if (CRYPTO_memcmp(want, key, KEY_LEN) != 0) return -1;
+    *path = enc[el] ? enc + el : "/";
+    return 0;
+}
+
+void relay_url(const char *url, char *out, size_t n) { address_for('r', url, out, n); }
+
+void relay_license_url(const char *url, char *out, size_t n) { address_for('l', url, out, n); }
 
 int relay_port(void) { return g_port; }
 
@@ -113,6 +169,29 @@ static void reply(int fd, int status, const char *text) {
     char b[160];
     int n = snprintf(b, sizeof(b), "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status, text);
     send_all(fd, b, (size_t) n);
+}
+
+/* The connection leads back to the relay, because a page has used another name
+ * for this computer. The request would arrive here again in the form that the
+ * media server and the DRM client use, and would look like one of theirs. */
+static int leads_back(int up) {
+    struct sockaddr_in a;
+    socklen_t l = sizeof(a);
+    if (getpeername(up, (struct sockaddr *) &a, &l) != 0) return 1; /* gone already */
+    return a.sin_family == AF_INET && (int) ntohs(a.sin_port) == g_port && ntohl(a.sin_addr.s_addr) >> 24 == 127;
+}
+
+/* Whoever asks may not use this address. A page may keep trying, so the log gets
+ * one line a minute at most */
+static void refuse(int fd, const char *target) {
+    static time_t last;
+    time_t now = time(NULL);
+    pthread_mutex_lock(&g_lock);
+    int tell = !last || now < last || now - last >= 60;
+    if (tell) last = now;
+    pthread_mutex_unlock(&g_lock);
+    if (tell) mt_log("[relay] refused: %.120s", target);
+    reply(fd, 403, "Forbidden");
 }
 
 /* copy both directions until one side closes */
@@ -164,7 +243,8 @@ static void do_connect(int fd, const char *target) {
         return;
     }
     static const char ok[] = "HTTP/1.1 200 Connection established\r\n\r\n";
-    if (send_all(fd, ok, sizeof(ok) - 1) == 0) pump(fd, up, NULL, 0);
+    if (leads_back(up)) refuse(fd, target);
+    else if (send_all(fd, ok, sizeof(ok) - 1) == 0) pump(fd, up, NULL, 0);
     close(up);
 }
 
@@ -175,6 +255,10 @@ static void do_forward(int fd, const char *method, const char *target, const cha
     char host[256], port[16] = "80";
     const char *h = target + 7, *path = strchr(h, '/');
     size_t hl = path ? (size_t) (path - h) : strlen(h);
+    if (hl >= sizeof(host)) {
+        reply(fd, 400, "Bad Request");
+        return;
+    }
     snprintf(host, sizeof(host), "%.*s", (int) hl, h);
     char *colon = strrchr(host, ':');
     if (colon) {
@@ -186,21 +270,18 @@ static void do_forward(int fd, const char *method, const char *target, const cha
         reply(fd, 502, "Bad Gateway");
         return;
     }
+    if (leads_back(up)) {
+        close(up);
+        refuse(fd, target);
+        return;
+    }
     /* new header: request line + remaining lines without proxy/connection lines */
-    char *nh = malloc(headlen + 2048 + 64);
+    char *nh = malloc(2 * headlen + 64); /* the first line is part of the header, too */
     if (!nh) {
         close(up);
         return;
     }
-    int o = snprintf(nh, 2048, "%s %s %s\r\n", method, vp ? target : (path ? path : "/"), ver);
-    if (o < 0 || o >= 2048) {
-        /* too long: if truncated, the rest of the buffer would have gone out
-         * uninitialized (snprintf returns the full length) */
-        free(nh);
-        close(up);
-        reply(fd, 414, "URI Too Long");
-        return;
-    }
+    int o = snprintf(nh, headlen + 8, "%s %s %s\r\n", method, vp ? target : (path ? path : "/"), ver);
     const char *l = strstr(head, "\r\n");
     while (l && l[2] && strncmp(l, "\r\n\r\n", 4)) {
         const char *s = l + 2, *e = strstr(s, "\r\n");
@@ -219,75 +300,166 @@ static void do_forward(int fd, const char *method, const char *target, const cha
 
 /* ---------------- Media for the media server ---------------- */
 
-/* rewrite absolute addresses in manifest attributes/BaseURL to point at the relay */
-static char *rewrite_mpd(const char *in, size_t len, size_t *outlen) {
-    size_t cap = len * 2 + 4096, o = 0;
-    char *out = malloc(cap);
-    if (!out) return NULL;
-    for (size_t i = 0; i < len;) {
-        int at_url = 0;
-        if (!strncmp(in + i, "http://", 7) || !strncmp(in + i, "https://", 8)) {
-            /* only in BaseURL/Location text and media/initialization/sourceURL
-             * attributes - namespaces (xmlns="http://...") stay */
-            size_t b = i;
-            while (b > 0 && in[b - 1] != '>' && in[b - 1] != '"' && in[b - 1] != '\'') b--;
-            if (b > 0 && in[b - 1] == '>') {
-                size_t t = b - 1;
-                while (t > 0 && in[t] != '<') t--;
-                at_url = !strncmp(in + t, "<BaseURL", 8) || !strncmp(in + t, "<Location", 9);
-            } else if (b > 0) {
-                size_t a = b - 1;
-                while (a > 0 && in[a - 1] != ' ') a--;
-                at_url = !strncmp(in + a, "media=", 6) || !strncmp(in + a, "initialization=", 15) ||
-                         !strncmp(in + a, "sourceURL=", 10);
-            }
+typedef struct {
+    char *p;
+    size_t n, cap;
+    int failed;
+} strbuf;
+
+static void put(strbuf *b, const char *s, size_t n) {
+    if (b->failed) return;
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = (b->n + n + 1) * 2;
+        char *p = realloc(b->p, cap);
+        if (!p) {
+            b->failed = 1;
+            return;
         }
-        if (!at_url) {
-            if (o + 1 >= cap) break;
-            out[o++] = in[i++];
+        b->p = p;
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+
+/* An address in a manifest that came from `origin`. Relative ones can stay as
+ * they are. An absolute one would lead past the relay, and one that starts at
+ * the root of its server would lead to the relay itself, so both are replaced
+ * by the relay's address. */
+static void put_address(strbuf *b, const char *s, size_t n, const char *origin) {
+    char o[ORIGIN_MAX], pre[ADDRESS_MAX];
+    size_t skip = 0;
+    o[0] = 0;
+    if (n > 2 && s[0] == '/' && s[1] == '/') { /* the scheme of the manifest, another server */
+        size_t h = 2;
+        while (h < n && s[h] != '/' && s[h] != '?') h++;
+        int l = snprintf(o, sizeof(o), "%.*s%.*s", (int) strcspn(origin, "/"), origin, (int) h, s);
+        if (l < 0 || (size_t) l >= sizeof(o)) o[0] = 0;
+        skip = h;
+    } else if (n && s[0] == '/') {
+        snprintf(o, sizeof(o), "%s", origin);
+    } else if ((skip = origin_length(s, n)) != 0) {
+        memcpy(o, s, skip);
+        o[skip] = 0;
+    }
+    if (o[0] && origin_address('r', o, pre, sizeof(pre)) == 0) {
+        put(b, pre, strlen(pre));
+        if (skip == n || s[skip] != '/') put(b, "/", 1);
+        s += skip;
+        n -= skip;
+    }
+    put(b, s, n);
+}
+
+static int is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+static int one_of(const char *s, size_t n, const char *const *names) {
+    for (; *names; names++)
+        if (strlen(*names) == n && !strncmp(s, *names, n)) return 1;
+    return 0;
+}
+
+/* position behind `end`, or the end of the text */
+static size_t behind(const char *in, size_t i, size_t len, const char *end) {
+    size_t n = strlen(end);
+    for (; i + n <= len; i++)
+        if (!memcmp(in + i, end, n)) return i + n;
+    return len;
+}
+
+/* The manifest with the relay's addresses: the text of <BaseURL> and
+ * <Location>, and the attributes that name segments or other parts of the
+ * manifest. Everything else stays, including the addresses that are only names
+ * (xmlns, schemeIdUri). NULL = out of memory. */
+static char *rewrite_mpd(const char *in, size_t len, const char *origin, size_t *outlen) {
+    static const char *const elements[] = {"BaseURL", "Location", "PatchLocation", NULL};
+    static const char *const attributes[] = {"media",     "initialization",     "index",
+                                             "sourceURL", "bitstreamSwitching", "xlink:href", NULL};
+    strbuf b = {0};
+    int address = 0; /* the text that follows is an address */
+    put(&b, "", 0);
+    for (size_t i = 0; i < len && !b.failed;) {
+        size_t e = i;
+        if (in[i] != '<') { /* text */
+            while (e < len && in[e] != '<') e++;
+            size_t s = i, t = e;
+            while (address && s < t && is_space(in[s])) s++;
+            while (address && t > s && is_space(in[t - 1])) t--;
+            put(&b, in + i, s - i);
+            if (address) put_address(&b, in + s, t - s, origin);
+            else put(&b, in + s, t - s);
+            put(&b, in + t, e - t);
+            i = e;
             continue;
         }
-        size_t e = i;
-        while (e < len && in[e] != '"' && in[e] != '\'' && in[e] != '<' && in[e] != ' ') e++;
-        char url[2048], rel[2600];
-        snprintf(url, sizeof(url), "%.*s", (int) (e - i), in + i);
-        relay_url(url, rel, sizeof(rel));
-        size_t rl = strlen(rel);
-        if (o + rl + 1 >= cap) break;
-        memcpy(out + o, rel, rl);
-        o += rl;
+        if (len - i >= 4 && !memcmp(in + i, "<!--", 4)) {
+            e = behind(in, i + 4, len, "-->");
+            put(&b, in + i, e - i);
+            i = e;
+            continue;
+        }
+        if (len - i >= 9 && !memcmp(in + i, "<![CDATA[", 9)) {
+            e = behind(in, i + 9, len, "]]>");
+            size_t t = e >= i + 12 && !memcmp(in + e - 3, "]]>", 3) ? e - 3 : e;
+            put(&b, in + i, 9);
+            if (address) put_address(&b, in + i + 9, t - i - 9, origin);
+            else put(&b, in + i + 9, t - i - 9);
+            put(&b, in + t, e - t);
+            i = e;
+            continue;
+        }
+        /* a tag: its name, then the attributes */
+        e = i + 1;
+        while (e < len && !is_space(in[e]) && in[e] != '>' && in[e] != '/') e++;
+        address = one_of(in + i + 1, e - i - 1, elements);
+        put(&b, in + i, e - i);
         i = e;
+        while (i < len && in[i] != '>') {
+            e = i;
+            while (e < len && in[e] != '>' && in[e] != '"' && in[e] != '\'') e++;
+            put(&b, in + i, e - i);
+            if (e >= len || in[e] == '>') {
+                i = e;
+                break;
+            }
+            /* name="value" */
+            size_t ne = e, v = e + 1, ve = v;
+            while (ne > i && (is_space(in[ne - 1]) || in[ne - 1] == '=')) ne--;
+            size_t ns = ne;
+            while (ns > i && !is_space(in[ns - 1])) ns--;
+            while (ve < len && in[ve] != in[e]) ve++;
+            put(&b, in + e, 1);
+            if (one_of(in + ns, ne - ns, attributes)) put_address(&b, in + v, ve - v, origin);
+            else put(&b, in + v, ve - v);
+            i = ve;
+            if (i < len) put(&b, in + i++, 1);
+        }
+        if (i < len) {
+            if (i && in[i - 1] == '/') address = 0; /* an empty element has no text */
+            put(&b, in + i++, 1);
+        }
     }
-    out[o] = 0;
-    *outlen = o;
-    return out;
+    if (b.failed) {
+        free(b.p);
+        return NULL;
+    }
+    *outlen = b.n;
+    return b.p;
 }
 
 static void do_media(int fd, const char *method, const char *target, const char *head) {
-    char origin[256] = "", url[3000];
-    const char *rest = target;
-    if (!strncmp(target, "/r/", 3)) {
-        const char *s = target + 3, *sl = strchr(s, '/');
-        size_t el = sl ? (size_t) (sl - s) : strlen(s);
-        if (b64url_dec(s, el, origin, sizeof(origin)) != 0) {
-            reply(fd, 400, "Bad Request");
-            return;
-        }
-        rest = sl ? sl : "/";
-        pthread_mutex_lock(&g_lock);
-        snprintf(g_last_origin, sizeof(g_last_origin), "%s", origin);
-        pthread_mutex_unlock(&g_lock);
-    } else {
-        /* root-relative from a manifest: most recently used origin */
-        pthread_mutex_lock(&g_lock);
-        snprintf(origin, sizeof(origin), "%s", g_last_origin);
-        pthread_mutex_unlock(&g_lock);
-        if (!origin[0]) {
-            reply(fd, 404, "Not Found");
-            return;
-        }
+    char origin[ORIGIN_MAX], url[URL_MAX];
+    const char *rest;
+    if (parse_address(target, origin, &rest) != 0) {
+        refuse(fd, target);
+        return;
     }
-    snprintf(url, sizeof(url), "%s%s", origin, rest);
+    int ul = snprintf(url, sizeof(url), "%s%s", origin, rest);
+    if (ul < 0 || (size_t) ul >= sizeof(url)) {
+        reply(fd, 414, "URI Too Long");
+        return;
+    }
     char range[128], ua[256], extra[512];
     header(head, "Range", range, sizeof(range));
     header(head, "User-Agent", ua, sizeof(ua));
@@ -305,6 +477,7 @@ static void do_media(int fd, const char *method, const char *target, const char 
     char hd[1024];
     if (is_mpd && strcasecmp(method, "HEAD") != 0) {
         size_t cap = 256 * 1024, len = 0;
+        int whole = 0;
         char *b = malloc(cap);
         while (b) {
             if (len + 8192 > cap) {
@@ -315,11 +488,17 @@ static void do_media(int fd, const char *method, const char *target, const char 
                 cap *= 2;
             }
             ssize_t r = http_read(&c, b + len, cap - len - 1);
-            if (r <= 0) break;
+            if (r <= 0) {
+                whole = 1;
+                break;
+            }
             len += (size_t) r;
         }
         size_t ol = 0;
-        char *mpd = b ? rewrite_mpd(b, len, &ol) : NULL;
+        /* after a redirect to another server, the root of that server counts */
+        size_t fl = origin_length(c.url, strlen(c.url));
+        if (fl) snprintf(origin, sizeof(origin), "%.*s", (int) fl, c.url);
+        char *mpd = whole ? rewrite_mpd(b, len, origin, &ol) : NULL;
         free(b);
         if (mpd) {
             int hn = snprintf(hd, sizeof(hd),
@@ -369,20 +548,23 @@ static void log_block(const char *tag, const char *data, size_t len) {
     }
 }
 
-/* http://127.0.0.1:<port>/l/<base64url(scheme://host)>/<path>: POST of the
+/* http://127.0.0.1:<port>/l/<key>/<base64url(scheme://host)>/<path>: POST of the
  * TV's DRM client (PlayReady challenge) to scheme://host/<path> according to the
  * egress rules, request (header, body) and response (status, header, body)
  * in full in the log - for capturing and reproducing on a PC */
 static void do_license(int fd, const char *method, const char *target, const char *head, const char *pre,
                        size_t prelen) {
-    char origin[256], url[3000];
-    const char *s = target + 3, *sl = strchr(s, '/');
-    size_t el = sl ? (size_t) (sl - s) : strlen(s);
-    if (b64url_dec(s, el, origin, sizeof(origin)) != 0) {
-        reply(fd, 400, "Bad Request");
+    char origin[ORIGIN_MAX], url[URL_MAX];
+    const char *rest;
+    if (parse_address(target, origin, &rest) != 0) {
+        refuse(fd, target);
         return;
     }
-    snprintf(url, sizeof(url), "%s%s", origin, sl ? sl : "/");
+    int ul = snprintf(url, sizeof(url), "%s%s", origin, rest);
+    if (ul < 0 || (size_t) ul >= sizeof(url)) {
+        reply(fd, 414, "URI Too Long");
+        return;
+    }
     char clen_s[32], ctype[160], soap[300], ua[300], accept[160];
     header(head, "Content-Length", clen_s, sizeof(clen_s));
     header(head, "Content-Type", ctype, sizeof(ctype));
@@ -525,28 +707,37 @@ static void *serve(void *arg) {
     }
     if (end) {
         size_t headlen = (size_t) (end - head) + 4;
-        char method[16], target[3000], ver[16];
-        if (sscanf(head, "%15s %2999s %15s", method, target, ver) == 3) {
-            /* to the relay itself, but as a proxy request (WebKit sends
-             * everything with the full URL to the proxy): like a direct fetch */
+        char *line = strndup(head, strcspn(head, "\r\n")), *sp = NULL;
+        char *method = line ? strtok_r(line, " ", &sp) : NULL, *target = method ? strtok_r(NULL, " ", &sp) : NULL;
+        char *ver = target ? strtok_r(NULL, " ", &sp) : NULL;
+        if (ver) {
+            /* The pages come through WebKit, which uses the relay as its proxy and
+             * sends a full address. From the relay itself they only get the files.
+             * The media server and the DRM client cannot use a proxy and send a
+             * path. */
             char self[48];
             int sl = snprintf(self, sizeof(self), "http://127.0.0.1:%d/", g_port);
-            if (!strncasecmp(target, self, (size_t) sl)) memmove(target, target + sl - 1, strlen(target + sl - 1) + 1);
             if (!strcasecmp(method, "CONNECT")) {
                 do_connect(fd, target);
-            } else if (!strncmp(target, "/f/", 3)) {
-                do_file(fd, method, target + 3);
+            } else if (!strncasecmp(target, self, (size_t) sl)) {
+                if (!strncmp(target + sl, "f/", 2)) do_file(fd, method, target + sl + 2);
+                else refuse(fd, target);
             } else if (!strncasecmp(target, "http://", 7)) {
                 head[headlen - 2] = 0; /* header without the blank line for the line loop */
                 do_forward(fd, method, target, ver, head, headlen, head + headlen, hl - headlen);
+            } else if (!strncmp(target, "/f/", 3)) {
+                do_file(fd, method, target + 3);
+            } else if (!strncmp(target, "/r/", 3)) {
+                do_media(fd, method, target, head);
             } else if (!strncmp(target, "/l/", 3)) {
                 do_license(fd, method, target, head, head + headlen, hl - headlen);
             } else {
-                do_media(fd, method, target, head);
+                reply(fd, 404, "Not Found");
             }
         } else {
             reply(fd, 400, "Bad Request");
         }
+        free(line);
     }
     free(head);
     close(fd);
@@ -575,6 +766,10 @@ static void *acceptor(void *arg) {
 
 int relay_start(int port) {
     if (g_port) return 0;
+    if (RAND_bytes(g_secret, sizeof(g_secret)) != 1) {
+        mt_log("[relay] no random numbers, not started");
+        return -1;
+    }
     int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (ls < 0) return -1;
     int one = 1;

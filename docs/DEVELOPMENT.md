@@ -440,6 +440,12 @@ serves dash.js for its A/V objects (`res/hbbtv/dash.all.min.js`, BSD,
 `LICENSE-dashjs.txt`) at `http://127.0.0.1:8199/f/hbbtv-dash.js`. As before, WebKit
 blocks http scripts on https pages (mixed content).
 
+The same relay (`src/net/relay.c`) fetches media and licences for LG's own player, which
+cannot use a proxy (`/r/<key>/...`, `/l/<key>/...`). The key is different after every start
+and only valid for one server, and only TVF hands out such addresses. The relay refuses such a request
+if the key is wrong or if it comes in through the proxy. A page therefore cannot use the relay to read
+other web sites or to reach TVF's Kodi interface. `tools/relaytest.c` checks this on a PC.
+
 Media in WebKit (bundle with `media` in `features`, wpe-webos media build): with
 `WEBMEDIA 1` (setting `web.media`, takes effect from the next renderer start)
 WebKit plays `<video>`/MSE itself; its sinks send the streams to the
@@ -498,6 +504,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `tools/tsprobe.c` | Check the TS part on a PC (file or URL) |
 | `tools/rdstest.c` | Check the RDS part on a PC: label, TP/TA and slides of the RDS streams of a TS file |
 | `tools/tatest.c` | Check when a traffic announcement switches the station and back (`src/app/ta.c`) |
+| `tools/relaytest.c` | Check on a PC what the relay hands out, and to whom (`src/net/relay.c`) |
 | `tools/uitest` | Render the UI on a PC (PNG), without SDL/TV |
 | `tools/webmedia-test` | Test bench for the WebKit media server and CDM host |
 | `tools/tsmuxtest.c` | Pack a TS file anew with `src/player/tsmux.c` (to check with ffmpeg) |

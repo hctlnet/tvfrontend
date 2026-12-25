@@ -214,7 +214,7 @@ static void ums_load(const char *url, const char *mime) {
     const char *win = act.window_id ? act.window_id() : "";
     /* the media server knows no proxy: if an egress is set for the host,
      * it fetches the video via the relay */
-    char host[256] = "", px[256], rel[3000] = "";
+    char host[256] = "", px[256], rel[4608] = "";
     const char *hs = strstr(url, "://");
     if (hs) {
         const char *e = hs + 3;
