@@ -165,13 +165,19 @@ void WvContentDecryptionModule_8::Destroy() {
 
 } // namespace wvcdm
 
-static bool other_table;
+static bool other_table, refuse;
+static std::vector<int> refused; /* the versions it does not have */
 
 extern "C" {
 void InitializeCdmModule() { inits++; }
+void InitializeCdmModule_10() {}
 const char *GetCdmVersion() { return "test"; }
 void *CreateCdmInstance(int version, const char *system, uint32_t n, void *(*get_host)(int, void *), void *user) {
-    check("asks for version 8", version == 8 && std::string(system, n) == "com.widevine.alpha");
+    if (version != 8 || refuse) {
+        refused.push_back(version);
+        return nullptr;
+    }
+    check("asks for Widevine", std::string(system, n) == "com.widevine.alpha");
     auto *h = static_cast<cdm::Host_8 *>(get_host(cdm::Host_8::kVersion, user));
     check("has a host of version 8", h != nullptr);
     cdm::ContentDecryptionModule_8 *m = new wvcdm::WvContentDecryptionModule_8(h);
@@ -222,7 +228,7 @@ static void old_library() {
     check("Widevine is there", cdm_supported("com.widevine.alpha") == 1);
     check("metadata of webOS 4", cdm_svp_version("com.widevine.alpha") == 30);
     tvf_cdm *c = cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err));
-    check("opens", c && inits == 1);
+    check("opens", c && inits == 1 && refused.empty());
     if (!c) return;
     check("certificate", cdm_set_certificate(c, DATA, 4, err, sizeof(err)) == 0);
     check("bad init data is refused", cdm_create_session(c, 0, "cenc", DATA, 2, sid, sizeof(sid), err, sizeof(err)) != 0 &&
@@ -271,6 +277,10 @@ static void old_library() {
 
     cdm_close(c);
     check("closed and destroyed once", closed == 1 && destroyed == 1);
+
+    refuse = true;
+    check("a later instance is refused", !cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err)));
+    check("which says nothing about the library", cdm_supported("com.widevine.alpha") == 1);
 }
 
 static void unknown_table() {
@@ -278,11 +288,21 @@ static void unknown_table() {
     has_old = other_table = true;
     check("does not open", !cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err)) && err[0]);
     check("calls nothing", destroyed == 0 && !message.size());
+    check("counts as missing from then on", cdm_supported("com.widevine.alpha") == 0);
 }
 
 static void both_libraries() {
-    has_old = has_new = true;
+    char err[200] = "";
+    has_old = has_new = refuse = true;
     check("the newer one comes first", cdm_svp_version("com.widevine.alpha") == 40);
+    check("it does not fit", !cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err)) &&
+                                 refused == std::vector<int>({11, 10, 8}));
+    refuse = false;
+    check("the older one takes its place",
+          cdm_supported("com.widevine.alpha") == 1 && cdm_svp_version("com.widevine.alpha") == 30);
+    tvf_cdm *c = cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err));
+    check("and opens", c != nullptr);
+    if (c) cdm_close(c);
 }
 
 static void no_library() {
@@ -300,7 +320,7 @@ int main() {
                {"both libraries", both_libraries},
                {"no library", no_library}};
     int bad = 0;
-    for (const auto &tv : tvs) { /* a process each: cdm.cpp only looks for the library once */
+    for (const auto &tv : tvs) { /* a process each: cdm.cpp remembers whether a library fits */
         pid_t p = fork();
         if (!p) {
             tv.run();

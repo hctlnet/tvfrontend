@@ -35,6 +35,12 @@ typedef struct {
     void (*component)(int kind, int index, const char *sub, int on);
 } hbbweb_actions;
 
+/* Who plays the videos of the pages: WebKit with TVF as its decoder (webmedia.c, protected
+ * ones with the TV's Widevine, webdrm.c) or the TV's own player (media.js -> hbbmedia.c,
+ * protected ones with PlayReady, hbbdrm.c). Automatic is WebKit, but only if it can play the
+ * protected ones too: the bundle needs "media" and "eme", the TV a Widevine library that fits */
+typedef enum { HBBWEB_PLAYER_AUTO, HBBWEB_PLAYER_BROWSER, HBBWEB_PLAYER_TV } hbbweb_player;
+
 typedef struct {
     char bundle[256];     /* tvf-web bundle (directory with run.sh) */
     char data_dir[256];   /* cookies, cache, font cache (persistent) */
@@ -44,8 +50,8 @@ typedef struct {
     char user_agent[256]; /* with "HbbTV/1.x" (broadcasters' device detection) */
     char media_js[600];   /* res/hbbtv/media.js: the page's <video> -> TVF (hbbmedia.c) */
     char drm_js[600];     /* res/hbbtv/drm.js: OIPF DRM agent -> LG's PlayReady (hbbdrm.c) */
-    char media_sock[64];  /* media server (webmedia.c): WebKit plays by itself if the bundle
-                           * supports "media"; "" = media.js emulation */
+    char media_sock[64];  /* media server for WebKit's player (webmedia.c); "" = it does not run */
+    hbbweb_player player;
     int uhd;              /* UHD panel (HEVC up to 2160p): the capabilities name the HEVC
                            * profiles - apps such as ZDF only offer UHD then */
 } hbbweb_cfg;
@@ -100,9 +106,8 @@ int hbbweb_wheel(int dir);
 
 void hbbweb_close(const char *why);
 
-/* Media in WebKit on (sock = media server) or off (NULL): applies from the
- * next start of the renderer (if it is running without an open page, it is stopped) */
-void hbbweb_set_media(const char *sock);
+/* Another player: applies from the next app */
+void hbbweb_set_player(hbbweb_player player);
 
 /* State of media playback to the page (for hbbmedia_actions.update) */
 void hbbweb_media_update(int id, const char *state, double time, double dur, int code);

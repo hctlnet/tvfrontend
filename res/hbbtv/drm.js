@@ -10,8 +10,8 @@
 
 /*
  * Joyn (HbbTV app live.prd.ott.s.joyn.de, DE and AT): the current player
- * (Shaka) needs MSE and EME, which this WebKit lacks - it gets stuck at
- * "Gleich geht's los" ("starting shortly"). Joyn still has the OIPF path (<video> or
+ * (Shaka) needs MSE and EME. Without them it gets stuck at
+ * "Gleich geht's los" ("starting shortly"), but Joyn still has the OIPF path (<video> or
  * A/V object, oipfDrmAgent with PlayReady), via a feature override (the app reads it
  * from localStorage at startup and deletes it): oipf-player reports the
  * device with drmType playready - otherwise Joyn issues a Widevine license token

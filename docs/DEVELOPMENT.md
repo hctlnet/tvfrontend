@@ -270,6 +270,7 @@ kept), closing the page or Cancel discards.
 | TVheadend server address, HTTP/HTSP port | – (build option `TVF_DEFAULT_TVH_HOST`), 9981, 9982 | without an address TVF searches at the start: exactly one server is taken (restart), else the page opens |
 | User, password | – | tvh login for HTSP and streams (password masked); a refused login (tvh `noaccess`, not the connection limit) opens the page here once per start |
 | Internet access (HbbTV) | Rules per channel | `egress.json`; or direct, or one fixed proxy – for the channels without a proxy tag from tvh |
+| Videos (HbbTV) | Automatic | the browser add-on plays them itself, or LG's own player does; automatic: the add-on, if it can also play the protected ones on this TV (see "Testing without a remote") |
 
 The proxies and the channel → proxy rules (`egress.json`, empty by default, own
 rules from `res/hbbtv/egress.local.json`, see "Build options") are not editable on the TV.
@@ -449,9 +450,16 @@ and only valid for one server, and only TVF hands out such addresses. The relay 
 if the key is wrong or if it comes in through the proxy. A page therefore cannot use the relay to read
 other web sites or to reach TVF's Kodi interface. `tools/relaytest.c` checks this on a PC.
 
-Media in WebKit (bundle with `media` in `features`, wpe-webos media build): with
-`WEBMEDIA 1` (setting `web.media`, takes effect from the next renderer start)
-WebKit plays `<video>`/MSE itself; its sinks send the streams to the
+There are two players for the videos of a page: WebKit itself, or LG's own player (`media.js`,
+`src/app/hbbmedia.c`). TVF decides before each app (`choose_player()` in `src/app/hbbweb.c`). It takes
+WebKit if WebKit can play the protected videos as well: the bundle has `media` and `eme` in `features`,
+and the TV has a Widevine library that fits. Whether the library fits only shows when a page plays its first
+protected video. If it does not open then, TVF treats it as missing until the next start, and the next app
+gets LG's player. The setting *Videos* (`web.media`, or `WEBMEDIA auto|browser|tv` from outside) chooses one
+of the two for good.
+
+Media in WebKit (bundle with `media` in `features`, wpe-webos media build): WebKit plays
+`<video>`/MSE itself; its sinks send the streams to the
 media server `src/app/webmedia.c` (protocol: wpe-webos `PROTOCOL-MEDIA.md`), which
 feeds them into the decoder; `media.js` then only runs in selective mode (A/V objects
 following a PlayReady initiator of the OIPF DRM agent keep playing via LG's
@@ -485,7 +493,7 @@ LG's DRM service. Pages that choose the DRM system based on the device get Widev
 video profiles, also on the HEVC profiles of a UHD panel (ORF counts a profile without a
 DRMSystemID as PlayReady-capable), and Joyn gets its switch `__dev-drm-widevine` (otherwise LG → PlayReady).
 
-Without EME, which is the normal case, protected videos play through LG's own player: the page hands its
+Without EME, protected videos play through LG's own player: the page hands its
 license address to the OIPF DRM agent, and the TV's PlayReady client fetches the license through the relay
 (`src/app/hbbdrm.c`, `res/hbbtv/drm.js`). Two things are needed for ORF ON. A list on ORF's server names the
 devices that may play protected videos in each of the app's two players, and it rules out the HbbTV player for

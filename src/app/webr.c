@@ -41,6 +41,12 @@ static int g_sock = -1; /* our end of the socketpair */
 static pid_t g_pid;
 static int g_alive;     /* reader thread running (socket open) */
 static int g_ready;
+static int g_stopping;  /* told to stop (webr_stop), not gone yet */
+/* a start that came meanwhile: carried out as soon as the old helper is gone */
+static struct {
+    int wanted, w, h;
+    char bundle[256], data_dir[256];
+} g_next;
 /* Buffers (main thread) */
 static uint8_t *g_map;
 static size_t g_map_len, g_bufsize;
@@ -155,7 +161,7 @@ void webr_init(const webr_actions *a, void (*wake)(void)) {
 }
 
 int webr_running(void) { return g_sock >= 0; }
-int webr_ready(void) { return g_sock >= 0 && g_ready; }
+int webr_ready(void) { return g_sock >= 0 && g_ready && !g_stopping; }
 SDL_Texture *webr_texture(void) { return g_have_frame ? g_tex : NULL; }
 
 static char g_media_sock[64]; /* "" = WebKit without media (media.js) */
@@ -177,6 +183,14 @@ static void inherit_nothing(void) {
 }
 
 int webr_start(const char *bundle, const char *data_dir, int w, int h) {
+    if (g_sock >= 0 && g_stopping) {
+        g_next.wanted = 1;
+        g_next.w = w;
+        g_next.h = h;
+        snprintf(g_next.bundle, sizeof(g_next.bundle), "%s", bundle);
+        snprintf(g_next.data_dir, sizeof(g_next.data_dir), "%s", data_dir ? data_dir : "");
+        return 0;
+    }
     if (g_sock >= 0) return 0;
     char run[512];
     snprintf(run, sizeof(run), "%s/run.sh", bundle);
@@ -367,7 +381,8 @@ void webr_eval(const char *js) {
 void webr_visible(int on) { send_line(on ? "{\"cmd\":\"visible\",\"on\":true}" : "{\"cmd\":\"visible\",\"on\":false}"); }
 
 void webr_stop(void) {
-    if (g_sock < 0) return;
+    if (g_sock < 0 || g_stopping) return;
+    g_stopping = 1;
     send_line("{\"cmd\":\"close\"}");
     shutdown(g_sock, SHUT_WR);
 }
@@ -500,12 +515,16 @@ void webr_poll(void) {
                     close(g_sock);
                     g_sock = -1;
                     g_ready = 0;
+                    g_stopping = 0;
                     g_have_frame = 0;
                     unmap();
                     int st = 0;
                     pid_t p = waitpid(g_pid, &st, WNOHANG);
                     mt_log("[web] helper exited%s", p == g_pid ? "" : " (process still running)");
-                    if (act.event) act.event(j);
+                    int again = g_next.wanted;
+                    g_next.wanted = 0;
+                    if (again) again = webr_start(g_next.bundle, g_next.data_dir, g_next.w, g_next.h) == 0;
+                    if (!again && act.event) act.event(j);
                 }
             } else if (act.event) {
                 act.event(j);

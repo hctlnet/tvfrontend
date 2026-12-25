@@ -53,25 +53,36 @@ typedef void (*InitFn)();
 typedef void *(*CreateFn)(int, const char *, uint32_t, GetCdmHostFunc, void *);
 typedef const char *(*VersionFn)();
 
+/* What is known about a library: only opening an instance shows whether it fits */
+enum Fit { NOT_TRIED, FITS, DOES_NOT_FIT };
+
 struct Library {
     const char *path;
     const char *init_name;
     int interface; /* newest version of the interface that it offers */
-    void *handle;
-    bool tried;
-    InitFn init;
-    CreateFn create;
-    VersionFn version;
+    void *handle = nullptr;
+    bool tried = false;
+    InitFn init = nullptr;
+    CreateFn create = nullptr;
+    VersionFn version = nullptr;
+    std::atomic<int> fit{NOT_TRIED};
+
+    /* If the very first instance does not open, the library counts as missing until TVF starts again.
+     * A failure after one that worked says nothing about the library. */
+    void failed() {
+        int none = NOT_TRIED;
+        if (fit.compare_exchange_strong(none, DOES_NOT_FIT)) mt_log("[cdm] %s does not fit, TVF does without it", path);
+    }
+    bool usable() const { return fit != DOES_NOT_FIT && access(path, R_OK) == 0; }
 };
 
 /* The first one that the TV has. webOS 4 does not have the wrapper yet; there it is
  * the library that LG's own browser uses. */
 Library g_widevine[] = {
-    {"/usr/lib/libwidevine-wrapper.so", "InitializeCdmModule_10", 11, nullptr, false, nullptr, nullptr, nullptr},
-    {"/usr/lib/libwvcdm_shared.so", "InitializeCdmModule", 8, nullptr, false, nullptr, nullptr, nullptr},
+    {"/usr/lib/libwidevine-wrapper.so", "InitializeCdmModule_10", 11},
+    {"/usr/lib/libwvcdm_shared.so", "InitializeCdmModule", 8},
 };
-Library g_playready = {"/usr/lib/libplayreadycdm.so", "InitializeCdmModule_10", 11, nullptr, false, nullptr, nullptr,
-                       nullptr};
+Library g_playready = {"/usr/lib/libplayreadycdm.so", "InitializeCdmModule_10", 11};
 std::mutex g_lib_lock;
 
 bool is_widevine(const char *ks) { return ks && !strcmp(ks, "com.widevine.alpha"); }
@@ -80,12 +91,9 @@ bool is_playready(const char *ks) {
 }
 
 Library *widevine_library() {
-    static Library *found = [] {
-        for (Library &l : g_widevine)
-            if (access(l.path, R_OK) == 0) return &l;
-        return &g_widevine[0];
-    }();
-    return found;
+    for (Library &l : g_widevine)
+        if (l.usable()) return &l;
+    return &g_widevine[0];
 }
 
 Library *library_for(const char *ks) {
@@ -689,7 +697,7 @@ int cdm_supported(const char *key_system) {
      * and the pipeline). TVF_CDM_PLAYREADY=1 offers it anyway (experiments). */
     if (is_playready(key_system) && !getenv("TVF_CDM_PLAYREADY")) return 0;
     Library *l = library_for(key_system);
-    return l && access(l->path, R_OK) == 0;
+    return l && l->usable();
 }
 
 const char *cdm_drm_type(const char *key_system) {
@@ -732,6 +740,7 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
     std::string e;
     if (!load_library(l, e)) {
         snprintf(err, errn, "%s", e.c_str());
+        l->failed();
         return nullptr;
     }
     tvf_cdm *c = new tvf_cdm(key_system, ev, user);
@@ -758,6 +767,7 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
     if (!m) {
         snprintf(err, errn, "CreateCdmInstance(%s) rejected", key_system);
         mt_log("[cdm] %s", err);
+        l->failed();
         delete c->tasks;
         delete c;
         return nullptr;
@@ -779,9 +789,11 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
     if (!c->init_done || !c->init_ok) {
         snprintf(err, errn, "Initialize %s", c->init_done ? "failed" : "no response");
         mt_log("[cdm] %s: %s", key_system, err);
+        l->failed();
         destroy(c);
         return nullptr;
     }
+    l->fit = FITS;
     mt_log("[cdm] %s: instance v%d ready after %.0f ms", key_system, c->version, (mt_now_ns() - t0) / 1e6);
     if (is_playready(key_system)) {
         std::string hds = std::string(getenv("HOME") ? getenv("HOME") : "") + "/.mediadrm/playready/playready.hds";

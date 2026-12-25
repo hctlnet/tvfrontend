@@ -30,6 +30,7 @@ void webr_init(const webr_actions *a, void (*wake)(void));
 
 /* Start the helper if it is not running: bundle = directory with run.sh,
  * data_dir writable and persistent (cookies, cache, font cache).
+ * If it was just told to stop, it starts anew as soon as it is gone (no "exit" then).
  * 0 = running or started */
 int webr_start(const char *bundle, const char *data_dir, int w, int h);
 

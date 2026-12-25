@@ -113,6 +113,9 @@ static const char *const RH_V[] = {"app", "screen"};
 static const char *const RH_L[] = {N_("Show the app"), N_("Radio screen (RDS)")};
 static const char *const UA_V[] = {"auto", "webos6", "lg2024"};
 static const char *const UA_L[] = {N_("This TV"), N_("LG 2021 (webOS 6)"), N_("LG from 2024")};
+/* player for the videos of the pages (hbbweb.h, hbbweb_player) */
+static const char *const VP_V[] = {"auto", "browser", "tv"};
+static const char *const VP_L[] = {N_("Automatic"), N_("Browser"), N_("Player of the TV")};
 
 #define EGRESS_PROXY "hbbtv.egress_proxy" /* pseudo key: fixed proxy of the egress choice */
 
@@ -203,6 +206,7 @@ static void build_items(void) {
     add_choice("hbbtv.egress", N_("Internet access"), EG_V, EG_L, 3);
     add(T_TEXT, EGRESS_PROXY, N_("Fixed proxy"));
     add_choice("hbbtv.ua", N_("Device identification"), UA_V, UA_L, 3);
+    add_choice("web.media", N_("Videos"), VP_V, VP_L, 3);
     add(T_HEADER, NULL, N_("Kodi remote (Kore)"));
     it = add(T_TEXT, "kore.name", N_("Name"));
     if (it) it->need_value = 1;

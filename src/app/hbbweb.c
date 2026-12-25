@@ -84,8 +84,22 @@ static char *g_drm_js;   /* res/hbbtv/drm.js */
 static int g_drm_used;   /* page has used the DRM agent or DRM data */
 static int g_hole;       /* renderer punches the video hole itself (features: video-hole) */
 static int g_can_media;  /* renderer can do media itself (features: media, WebKit patch 0009) */
-static int g_eme;        /* EME via TVF's CDM host (features: eme, libocdm in the bundle; Widevine in the TV) */
-static int g_native;     /* ... and does it: tvf-web --media, data to webmedia.c, media.js only in selective mode */
+static int g_can_eme;    /* renderer can do EME via TVF's CDM host (features: eme, libocdm in the bundle) */
+static int g_eme;        /* ... and the TV has a Widevine library for it */
+static int g_native;     /* WebKit plays: tvf-web --media, data to webmedia.c, media.js only in selective mode */
+
+/* Before each app, because a Widevine library that did not open counts as missing from
+ * then on (cdm_supported). The renderer has to start anew for the other player */
+static void choose_player(void) {
+    g_eme = g_can_eme && cdm_supported("com.widevine.alpha");
+    int native = g_can_media && cfg.media_sock[0] &&
+                 (cfg.player == HBBWEB_PLAYER_BROWSER || (cfg.player == HBBWEB_PLAYER_AUTO && g_eme));
+    if (native == g_native) return;
+    g_native = native;
+    webr_set_media(native ? cfg.media_sock : NULL);
+    mt_log("[hbbweb] videos: %s", native ? "WebKit" : "the TV's player");
+    webr_stop();
+}
 
 static const char *jstr(const cJSON *o, const char *k) {
     const cJSON *i = cJSON_GetObjectItemCaseSensitive(o, k);
@@ -454,6 +468,7 @@ static void reveal(void) {
 static int start(int channel, const char *name, const char *rewrites, int bg, int autostart) {
     if (!cfg.bundle[0]) return 0;
     hbbweb_close("new");
+    choose_player();
     if (webr_start(cfg.bundle, cfg.data_dir, PAGE_W, PAGE_H) != 0) {
         if (!bg && !autostart) osd_message(_("HbbTV renderer missing"), 3000, 1);
         return 1;
@@ -1008,8 +1023,7 @@ void hbbweb_init(const hbbweb_cfg *c, const hbbweb_actions *a, void (*wake)(void
             while (fgets(line, sizeof(line), f)) {
                 if (!strncmp(line, "video-hole", 10)) g_hole = 1;
                 if (!strncmp(line, "media", 5) && (line[5] == '\n' || !line[5])) g_can_media = 1;
-                if (!strncmp(line, "eme", 3) && (line[3] == '\n' || !line[3]))
-                    g_eme = cdm_supported("com.widevine.alpha"); /* the TV needs a library for it */
+                if (!strncmp(line, "eme", 3) && (line[3] == '\n' || !line[3])) g_can_eme = 1;
             }
             fclose(f);
         }
@@ -1017,22 +1031,16 @@ void hbbweb_init(const hbbweb_cfg *c, const hbbweb_actions *a, void (*wake)(void
     hbbdrm_on_rights(drm_rights);
     static const webr_actions wa = {on_event, on_frame};
     webr_init(&wa, wake);
-    g_native = g_can_media && cfg.media_sock[0];
-    webr_set_media(g_native ? cfg.media_sock : NULL);
+    choose_player();
     mt_log("[hbbweb] renderer %s (video hole %s, media %s%s), proxy %s", cfg.bundle,
            g_hole ? "in compositor" : "via clip-path",
            g_native ? "in WebKit -> TV decoder" : g_can_media ? "via media.js (WebKit capable)" : "via media.js",
            g_native && g_eme ? ", EME via the TV's CDMs" : "", cfg.proxy[0] ? cfg.proxy : "direct");
 }
 
-void hbbweb_set_media(const char *sock) {
-    snprintf(cfg.media_sock, sizeof(cfg.media_sock), "%s", sock ? sock : "");
-    int native = g_can_media && cfg.media_sock[0];
-    if (native == g_native) return;
-    g_native = native;
-    webr_set_media(g_native ? cfg.media_sock : NULL);
-    mt_log("[hbbweb] media %s (from next renderer start)", g_native ? "in WebKit" : "via media.js");
-    if (webr_running() && !S.visible) webr_stop();
+void hbbweb_set_player(hbbweb_player player) {
+    cfg.player = player;
+    if (!S.visible && !S.waiting) choose_player();
 }
 
 /* HbbTV stream events of the channel (sidedata.c) to the page's listeners

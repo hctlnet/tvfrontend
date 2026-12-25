@@ -1912,6 +1912,7 @@ static void cfg_get(const char *key, char *out, size_t n) {
     else if (!strcmp(key, "tvh.htsp_port")) snprintf(out, n, "9982");
     else if (!strcmp(key, "hbbtv.egress")) snprintf(out, n, "rules");
     else if (!strcmp(key, "hbbtv.ua")) snprintf(out, n, "auto");
+    else if (!strcmp(key, "web.media")) snprintf(out, n, "auto");
     else if (!strcmp(key, "keys.layout")) snprintf(out, n, "classic");
     else if (!strcmp(key, "ui.saver_dim")) snprintf(out, n, "1");
     else if (!strcmp(key, "ui.saver_dark")) snprintf(out, n, "5");
@@ -1934,6 +1935,13 @@ static int cfg_int(const char *key) {
     char b[32];
     cfg_get(key, b, sizeof(b));
     return atoi(b);
+}
+
+/* who plays the videos of HbbTV pages */
+static hbbweb_player hbb_player(void) {
+    char v[16];
+    cfg_get("web.media", v, sizeof(v));
+    return !strcmp(v, "browser") ? HBBWEB_PLAYER_BROWSER : !strcmp(v, "tv") ? HBBWEB_PLAYER_TV : HBBWEB_PLAYER_AUTO;
 }
 
 static void settings_restart(void) {
@@ -2388,10 +2396,9 @@ static void on_debug(const char *c) {
         hbbmedia_transport_in_option(atoi(c + 10));
     } else if (!strcmp(c, "HMEDIASTOP")) {
         hbbmedia_stop_all();
-    } else if (!strncmp(c, "WEBMEDIA ", 9)) { /* WEBMEDIA 0|1: WebKit plays media itself (bundle with "media") */
-        int on = atoi(c + 9);
-        prefs_set("web.media", cJSON_CreateBool(on));
-        hbbweb_set_media(on ? webmedia_socket() : NULL);
+    } else if (!strncmp(c, "WEBMEDIA ", 9)) { /* WEBMEDIA auto|browser|tv: who plays the videos of the pages */
+        prefs_set("web.media", cJSON_CreateString(c + 9));
+        hbbweb_set_player(hbb_player());
     } else if (!strncmp(c, "WEBMEDIACT ", 11)) { /* WEBMEDIACT LIVE|none|...: contentsType of the web pipelines */
         prefs_set("web.mediactype", cJSON_CreateString(c + 11));
         webmedia_set_ctype(c + 11);
@@ -3145,14 +3152,14 @@ int main(int argc, char *argv[]) {
             snprintf(dj, sizeof(dj), "%s/hbbtv/dash.all.min.js", res);
             relay_add_file("hbbtv-dash.js", dj, "text/javascript");
         }
-        /* media in WebKit (bundle with "media", setting web.media or
-         * WEBMEDIA 1): the sinks in the WebProcess send the streams to the
-         * media server, which feeds them into the decoder */
+        /* media in WebKit (hbb_player): the sinks in the WebProcess send the streams to
+         * the media server, which feeds them into the decoder */
         static const webmedia_actions wma = {hbb_live, hbb_video, hbb_window, hbb_source, hbbweb_running};
-        const cJSON *wm = prefs_get("web.media"), *wct = prefs_get("web.mediactype");
+        const cJSON *wct = prefs_get("web.mediactype");
         if (cJSON_IsString(wct)) webmedia_set_ctype(wct->valuestring);
-        if (webmedia_init(&wma, fetch_wake, 1280) == 0 && cJSON_IsTrue(wm))
+        if (webmedia_init(&wma, fetch_wake, 1280) == 0)
             snprintf(hc.media_sock, sizeof(hc.media_sock), "%s", webmedia_socket());
+        hc.player = hbb_player();
         static const hbbweb_actions hwa = {hbb_video,     hbb_closed,    hbb_dvb_ids,
                                            hbb_broadcast, hbb_components, hbb_component};
         hbbweb_init(&hc, &hwa, fetch_wake);
