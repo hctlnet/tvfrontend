@@ -1,6 +1,6 @@
 {
     "id": "com.lsd.tvf",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "vendor": "TVF",
     "type": "native",
     "main": "tvf",
