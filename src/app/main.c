@@ -3148,7 +3148,7 @@ int main(int argc, char *argv[]) {
         /* media in WebKit (bundle with "media", setting web.media or
          * WEBMEDIA 1): the sinks in the WebProcess send the streams to the
          * media server, which feeds them into the decoder */
-        static const webmedia_actions wma = {hbb_live, hbb_video, hbb_window, hbb_source};
+        static const webmedia_actions wma = {hbb_live, hbb_video, hbb_window, hbb_source, hbbweb_running};
         const cJSON *wm = prefs_get("web.media"), *wct = prefs_get("web.mediactype");
         if (cJSON_IsString(wct)) webmedia_set_ctype(wct->valuestring);
         if (webmedia_init(&wma, fetch_wake, 1280) == 0 && cJSON_IsTrue(wm))

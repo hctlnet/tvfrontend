@@ -1131,12 +1131,19 @@ void webmedia_poll(void) {
     for (int i = 0; i < n; i++) {
         wm_session *s = list[i];
         pthread_mutex_lock(&s->lock);
-        int want_api = s->req_api && !s->api, want_release = s->req_release, dirty = s->rect_dirty;
-        int r[4] = {s->rect[0], s->rect[1], s->rect[2], s->rect[3]};
-        s->rect_dirty = 0;
+        int want_api = s->req_api && !s->api, want_release = s->req_release;
         pthread_mutex_unlock(&s->lock);
         if (want_release) release_api(s);
-        if (want_api) create_api(s);
+        /* a page that is only preloaded must not take the decoder from the
+         * live picture: its playback waits until the app is shown */
+        if (want_api && (!W.act.may_play || W.act.may_play())) create_api(s);
+        /* the same goes for the video window: it belongs to the live picture until
+         * the session has its pipeline */
+        pthread_mutex_lock(&s->lock);
+        int dirty = s->rect_dirty && s->api;
+        int r[4] = {s->rect[0], s->rect[1], s->rect[2], s->rect[3]};
+        if (dirty) s->rect_dirty = 0;
+        pthread_mutex_unlock(&s->lock);
         if (dirty) apply_rect(r);
     }
     /* no playback any more: live picture back after a short quiet period (ad ->
@@ -1157,12 +1164,7 @@ void webmedia_poll(void) {
     }
 }
 
-int webmedia_active(void) {
-    pthread_mutex_lock(&W.lock);
-    int a = W.sessions != NULL;
-    pthread_mutex_unlock(&W.lock);
-    return a || W.live_taken;
-}
+int webmedia_active(void) { return W.live_taken; }
 
 void webmedia_set_ctype(const char *ctype) {
     snprintf(W.ctype, sizeof(W.ctype), "%s", ctype && *ctype ? ctype : "LIVE");

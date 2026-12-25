@@ -38,12 +38,21 @@ static void video(int x, int y, int w, int h) { mt_log("[test] video window %d,%
 static const char *window_id(void) { return "test-window"; }
 static void source(int w, int h) { mt_log("[test] video size %dx%d", w, h); }
 
+/* TVF_TEST_HIDDEN_MS: the app is only preloaded for this long */
+static int64_t started;
+static int may_play(void) {
+    const char *ms = getenv("TVF_TEST_HIDDEN_MS");
+    return !ms || mt_now_ns() - started > atoll(ms) * 1000000LL;
+}
+
 int main(int argc, char **argv) {
     int secs = argc > 1 ? atoi(argv[1]) : 120;
     setvbuf(stdout, NULL, _IONBF, 0); /* log immediately (also on abort) */
-    static const webmedia_actions a = {live, video, window_id, source};
-    /* webmedia_init uses @tvf-media-<pid>; fixed name for the test bench */
-    setenv("TVF_WEBMEDIA_NAME", "@tvf-media-test", 1);
+    static const webmedia_actions a = {live, video, window_id, source, may_play};
+    started = mt_now_ns();
+    /* webmedia_init uses @tvf-media-<pid>; fixed name for the test bench
+     * (another one can be given, for several at a time) */
+    setenv("TVF_WEBMEDIA_NAME", "@tvf-media-test", 0);
     if (webmedia_init(&a, wake, 1280) != 0) return 1;
     mt_log("[test] socket %s, running %d s", webmedia_socket(), secs);
     int64_t end = mt_now_ns() + (int64_t) secs * 1000000000LL;

@@ -18,6 +18,8 @@ typedef struct {
     void (*video)(int x, int y, int w, int h); /* video window 1920x1080, w = 0: full screen */
     const char *(*window_id)(void);            /* TVF's exported video window */
     void (*source)(int w, int h);              /* decoder picture size (VIDEO_INFO), 0 = live picture */
+    int (*may_play)(void);                     /* the page may take the decoder from the live picture (an app
+                                                * is shown, not just preloaded); NULL = always */
 } webmedia_actions;
 
 /* Open the socket; view_w = width of tvf-web's view (page pixels ->
@@ -30,7 +32,8 @@ const char *webmedia_socket(void);
 /* transmission.contentsType of the load ("LIVE" like the live player, "none" = omit) */
 void webmedia_set_ctype(const char *ctype);
 
-/* a playback is running (or is being torn down) */
+/* The live picture is off for a playback (or not back yet after one): the media
+ * server brings it back by itself. Main thread */
 int webmedia_active(void);
 
 /* Main loop: create/tear down pipelines, live picture, video window */

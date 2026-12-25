@@ -197,6 +197,8 @@ int hbbweb_active(void) { return (S.visible || S.waiting) && !S.bg && !auto_unse
 
 int hbbweb_foreground(void) { return hbbweb_active() && !S.autostart; }
 
+int hbbweb_running(void) { return S.visible && !S.bg; }
+
 /* ---------------- Loading ---------------- */
 
 /* Rewrite the entry point per broadcaster: [[regex, replacement]], first match wins,

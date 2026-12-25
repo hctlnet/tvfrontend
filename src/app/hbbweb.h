@@ -82,6 +82,10 @@ int hbbweb_active(void);
  * started by itself and shows only its hint (key mapping "HbbTV first") */
 int hbbweb_foreground(void);
 
+/* the page of an app has been loaded and is not just preloaded: its media may
+ * take the decoder from the live picture */
+int hbbweb_running(void);
+
 /* Key (app_key from keys.h): 1 = went to the app or closed HbbTV,
  * 0 = belongs to TVF (CH+/- close HbbTV and still belong to TVF) */
 int hbbweb_key(int key);
