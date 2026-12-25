@@ -77,7 +77,7 @@ struct Library {
 };
 
 /* The first one that the TV has. webOS 4 does not have the wrapper yet; there it is
- * the library that LG's own browser uses. */
+ * the library that LG's own browser uses (only for experiments, see cdm_supported). */
 Library g_widevine[] = {
     {"/usr/lib/libwidevine-wrapper.so", "InitializeCdmModule_10", 11},
     {"/usr/lib/libwvcdm_shared.so", "InitializeCdmModule", 8},
@@ -697,6 +697,12 @@ int cdm_supported(const char *key_system) {
      * and the pipeline). TVF_CDM_PLAYREADY=1 offers it anyway (experiments). */
     if (is_playready(key_system) && !getenv("TVF_CDM_PLAYREADY")) return 0;
     Library *l = library_for(key_system);
+    /* The library of webOS 4 has a secure path for the picture only. LG's browser gets the
+     * sound back from it decrypted. TVF leaves the sound encrypted, but then the TV's
+     * pipeline recognizes none: a video whose sound is protected as well stays silent and
+     * does not go on after a pause (webOS 4.4, 25 Dec). So do not offer it either, the TV's
+     * player plays the protected videos there. TVF_CDM_WEBOS4=1 offers it (experiments). */
+    if (l && l->interface == cdm::ContentDecryptionModule_8::kVersion && !getenv("TVF_CDM_WEBOS4")) return 0;
     return l && l->usable();
 }
 

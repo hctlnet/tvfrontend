@@ -453,10 +453,12 @@ other web sites or to reach TVF's Kodi interface. `tools/relaytest.c` checks thi
 There are two players for the videos of a page: WebKit itself, or LG's own player (`media.js`,
 `src/app/hbbmedia.c`). TVF decides before each app (`choose_player()` in `src/app/hbbweb.c`). It takes
 WebKit if WebKit can play the protected videos as well: the bundle has `media` and `eme` in `features`,
-and the TV has a Widevine library that fits. Whether the library fits only shows when a page plays its first
+and the TV has a Widevine library that fits. The one of webOS 4 does not (see EME below), so LG's own player
+plays the videos there. Whether a library opens only shows when a page plays its first
 protected video. If it does not open then, TVF treats it as missing until the next start, and the next app
 gets LG's player. The setting *Videos* (`web.media`, or `WEBMEDIA auto|browser|tv` from outside) chooses one
-of the two for good.
+of the two for good. With *Browser* on a TV without such a library, protected videos only play in pages that
+hand their license address to the DRM agent, but not in ORF ON.
 
 Media in WebKit (bundle with `media` in `features`, wpe-webos media build): WebKit plays
 `<video>`/MSE itself; its sinks send the streams to the
@@ -481,10 +483,14 @@ are Chromium library CDMs (interface in `third_party/cdm`). Widevine
 (`/usr/lib/libwidevine-wrapper.so`, via `com.webos.service.widevine`) works from
 within the app; `Decrypt()` returns the sample for the secure video path (header
 `ibpi` in front of the unmodified data), which goes into the BUFFERSTREAM pipeline
-together with `option.drm.type` and `svpVersion`. webOS 4 does not have this library yet. There TVF
-takes the one that LG's own browser uses, `/usr/lib/libwvcdm_shared.so`: it offers version 8 of the interface
-instead of 10 or 11, `cdm.cpp` puts it behind the newer one, and `svpVersion` is 30 instead of 40. TVF only
-announces EME to the pages if the TV has one of the two libraries. PlayReady (`libplayreadycdm.so`) does not run in the
+together with `option.drm.type` and `svpVersion`. TVF only announces EME to the pages if the TV has this
+library. webOS 4 has an older one, which LG's own browser uses, `/usr/lib/libwvcdm_shared.so`. `cdm.cpp` can
+host it as well: it puts version 8 of the interface behind the newer one, and `svpVersion` is 30 instead of
+40. But this library has a secure path for the picture only. LG's browser gets the sound back from it
+decrypted; TVF leaves the sound encrypted, and then the TV's pipeline recognizes none. A video whose sound is
+protected as well, such as the live streams in ORF ON, stays silent and does not go on after a pause. That is
+why pages only get this library with `TVF_CDM_WEBOS4=1` (experiments). Whether a TV has recognized the
+sound of a page's video shows in the log line `[webmedia] ... AUDIO_INFO`. PlayReady (`libplayreadycdm.so`) does not run in the
 app process: the porting kit needs the secure partition and
 root-only devices (`/dev/lg/crypto0`); TVF therefore does not offer it for EME
 (`TVF_CDM_PLAYREADY=1` for experiments), and PlayReady stays with the OIPF DRM agent and

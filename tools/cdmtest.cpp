@@ -225,7 +225,9 @@ static int decrypt(tvf_cdm *c, int video, cdm_sample s) {
 static void old_library() {
     char err[200] = "", sid[64] = "";
     has_old = true;
-    check("Widevine is there", cdm_supported("com.widevine.alpha") == 1);
+    check("pages do not get it, because it has no secure path for sound", cdm_supported("com.widevine.alpha") == 0);
+    setenv("TVF_CDM_WEBOS4", "1", 1);
+    check("Widevine is there in an experiment", cdm_supported("com.widevine.alpha") == 1);
     check("metadata of webOS 4", cdm_svp_version("com.widevine.alpha") == 30);
     tvf_cdm *c = cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err));
     check("opens", c && inits == 1 && refused.empty());
@@ -286,6 +288,7 @@ static void old_library() {
 static void unknown_table() {
     char err[200] = "";
     has_old = other_table = true;
+    setenv("TVF_CDM_WEBOS4", "1", 1);
     check("does not open", !cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err)) && err[0]);
     check("calls nothing", destroyed == 0 && !message.size());
     check("counts as missing from then on", cdm_supported("com.widevine.alpha") == 0);
@@ -298,7 +301,9 @@ static void both_libraries() {
     check("it does not fit", !cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err)) &&
                                  refused == std::vector<int>({11, 10, 8}));
     refuse = false;
-    check("the older one takes its place",
+    check("the older one is no replacement for the pages", cdm_supported("com.widevine.alpha") == 0);
+    setenv("TVF_CDM_WEBOS4", "1", 1);
+    check("it takes its place in an experiment",
           cdm_supported("com.widevine.alpha") == 1 && cdm_svp_version("com.widevine.alpha") == 30);
     tvf_cdm *c = cdm_open("com.widevine.alpha", &events, nullptr, err, sizeof(err));
     check("and opens", c != nullptr);

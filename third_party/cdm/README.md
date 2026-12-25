@@ -27,7 +27,8 @@ its Chromium 53 does not have them:
 
 `InputBuffer` ends with `is_video`, as in the published header. TVF always sets it,
 for sound as well: the library then returns the sample as it came, with metadata for
-the secure video path in front of it.
+the secure video path in front of it. The TV's pipeline recognizes no sound in that, so
+the pages only get this library for experiments (`cdm_supported()` in `cdm.cpp`).
 
 `cdm.cpp` compares the table with the library's symbols before it calls anything
 through it.

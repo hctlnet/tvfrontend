@@ -688,6 +688,9 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
         }
         return;
     }
+    case SMP_EV_STR_AUDIO_INFO: /* the TV has recognized the sound */
+        mt_log("[webmedia] %s: AUDIO_INFO %.200s", s->key, str ? str : "");
+        return;
     case SMP_EV_INT_ERROR:
     case SMP_EV_STR_ERROR:
         mt_log("[webmedia] %s: PIPELINE ERROR %d %lld %s", s->key, type, (long long) num,
