@@ -244,7 +244,9 @@ In tvheadend:
 
 The fork can also choose the HbbTV proxy per channel: put channels into an *internal* channel tag
 named `hbbtv-proxy <proxy URL>` (or `hbbtv-proxy direct`). TVF sends their HbbTV traffic through that
-proxy, before the *Internet access* setting; Kodi and other clients do not see the tag. Details in
+proxy, before the *Internet access* setting; Kodi and other clients do not see the tag. The tvheadend
+user of the TV needs the right *Internal channel tags for HTSP* for this, or admin rights
+(Configuration → Users → Access Entries, view level *Expert*). Details in
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Build

@@ -293,7 +293,10 @@ Which tags reach TVF:
   make the tag *internal*. TVF asks for internal tags (`internalTags` in
   `enableAsyncMetadata`, `htsp.c`); tvh sends them only to clients that ask, so Kodi
   and other HTSP clients see neither the tag nor any change to their channels and
-  groups. Internal tags are never shown as channel groups in TVF.
+  groups. Internal tags are never shown as channel groups in TVF. The user that TVF logs in with
+  needs the right *Internal channel tags for HTSP* in an access entry, or admin rights. Without it,
+  tvh leaves the tags out and only says so in its debug log; TVF then logs `no channel rule` for the
+  channel, and its HbbTV traffic goes out directly.
 - **plain tvheadend**: internal tags are not sent over HTSP. Mark the tag *private*
   instead and allow it in the TV user's access entry; keep in mind that tvh merges
   all access entries matching user *and* address, and that other clients of that
