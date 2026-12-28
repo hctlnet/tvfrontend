@@ -219,7 +219,7 @@ static void trusted_save(void) {
     pthread_mutex_unlock(&tmu);
     prefs_set(TRUSTED_KEY, t);
 }
-static char own_ip[32], own_mac[32]; /* towards tvh; MAC for Wake-on-LAN in Kore */
+static char own_ip[32], own_mac[32]; /* towards tvh; MAC for Wake-on-LAN */
 
 /* own address (UDP connect sends nothing) and the MAC of this interface */
 static void find_self(void) {
@@ -1662,7 +1662,7 @@ static cJSON *dispatch(const char *m, const cJSON *p, rpc_err *e) {
         return r;
     }
     if (!strcmp(m, "Application.SetVolume") || !strcmp(m, "Application.SetMute")) return cJSON_CreateNumber(100);
-    if (!strcmp(m, "XBMC.GetInfoLabels")) { /* this is how Kore gets the MAC for Wake-on-LAN */
+    if (!strcmp(m, "XBMC.GetInfoLabels")) { /* with the MAC for Wake-on-LAN, for clients that ask (Kore does not) */
         cJSON *r = cJSON_CreateObject();
         const cJSON *l;
         cJSON_ArrayForEach(l, cJSON_GetObjectItemCaseSensitive(p, "labels")) {
