@@ -603,9 +603,9 @@ the DRM agent, but not in ORF ON.
 Media in WebKit (bundle with `media` in `features`, wpe-webos media build): WebKit plays
 `<video>`/MSE itself; its sinks send the streams to the
 media server `src/app/webmedia.c` (protocol: wpe-webos `PROTOCOL-MEDIA.md`), which
-feeds them into the decoder; `media.js` then only runs in selective mode (A/V objects
-following a PlayReady initiator of the OIPF DRM agent keep playing via LG's
-pipeline, `hbbmedia.c`). The picture size for the exported video window then comes
+feeds them into the decoder; `media.js` then only runs in selective mode (A/V objects,
+and the page's own `<video>` elements with DASH, in both cases only after a PlayReady
+initiator to the OIPF DRM agent, keep playing via LG's pipeline, `hbbmedia.c`). The picture size for the exported video window then comes
 from that pipeline's VIDEO_INFO, not from the last live picture. webOS 4 needs more: every pipeline has its own
 window there, and the video plane stays closed until TVF has passed VIDEO_INFO on (`smp_api_video_info`,
 `smp_api_set_rect`). The decoder can only start at

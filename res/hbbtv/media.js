@@ -483,9 +483,29 @@
   // its own layer (will-change) and the attribute tvf-hole, WebKit paints
   // its content box transparent and without blending. Older bundles: the
   // clip-path approximation further below (holeJS).
-  var NATIVE = !!(window.__HBBTV_FWD && window.__HBBTV_FWD.hole), holed = null;
+  // In selective mode the element is a real <video>, and the attribute has no effect on
+  // it: there a box of the same size and place right after it carries the hole (holeBox).
+  var NATIVE = !!(window.__HBBTV_FWD && window.__HBBTV_FWD.hole), holed = null, box = null;
+  function holeBox(el) {
+    var par = el.parentNode;
+    if (!par) return;
+    if (!box) {
+      box = nCreate0.call(document, 'div');
+      nSet.call(box, 'tvf-hole', '');
+    }
+    if (box.parentNode !== par || box.previousSibling !== el) par.insertBefore(box, el.nextSibling);
+    var cs = getComputedStyle(el), fixed = cs.position === 'fixed', r = el.getBoundingClientRect();
+    var css = 'position:' + (fixed ? 'fixed' : 'absolute') + ';left:' + (fixed ? r.left : el.offsetLeft) + 'px;top:' +
+              (fixed ? r.top : el.offsetTop) + 'px;width:' + el.offsetWidth + 'px;height:' + el.offsetHeight +
+              'px;margin:0;padding:0;border:0;pointer-events:none;will-change:transform;z-index:' + cs.zIndex;
+    if (box.__tvfCss !== css) {
+      box.__tvfCss = css;
+      box.style.cssText = css;
+    }
+  }
   function hole(el) {
     if (!NATIVE) { holeJS(el); return; }
+    if (SEL) { holeBox(el); return; }
     if (holed !== el) {
       unhole();
       holed = el;
@@ -498,6 +518,7 @@
   }
   function unhole() {
     if (!NATIVE) { if (below.length) unholeJS(); return; }
+    if (box && box.parentNode) box.parentNode.removeChild(box);
     var el = holed;
     if (!el) return;
     holed = null;

@@ -1871,6 +1871,18 @@ static void hbb_live(int on) { hbb_media(!on); }
 static const char *hbb_window(void) { return player_window_id(app.pl); }
 static void hbb_source(int w, int h) { player_set_video_source(app.pl, w, h); }
 
+/* A page can change between WebKit's videos and LG's pipeline. Each of the two returns the
+ * live picture a moment after its last video, but not if the other one is playing by then. */
+static void web_live(int on) {
+    if (!on || !hbbmedia_active()) hbb_live(on);
+}
+static void lg_live(int on) {
+    if (!on || !webmedia_active()) hbb_live(on);
+}
+static void web_video(int x, int y, int w, int h) {
+    if (!hbbmedia_active()) hbb_video(x, y, w, h);
+}
+
 static void hbb_closed(void) {
     app.hbb_bc_off = 0; /* without an app the TV picture applies again */
     app.hbb_bc_off_at = app.hbb_bc_on_at = 0;
@@ -3349,7 +3361,7 @@ int main(int argc, char *argv[]) {
         }
         /* media in WebKit (hbb_player): the sinks in the WebProcess send the streams to
          * the media server, which feeds them into the decoder */
-        static const webmedia_actions wma = {hbb_live, hbb_video, hbb_window, hbb_source, hbbweb_running};
+        static const webmedia_actions wma = {web_live, web_video, hbb_window, hbb_source, hbbweb_running};
         const cJSON *wct = prefs_get("web.mediactype");
         if (cJSON_IsString(wct)) webmedia_set_ctype(wct->valuestring);
         if (webmedia_init(&wma, fetch_wake, 1280) == 0)
@@ -3359,7 +3371,7 @@ int main(int argc, char *argv[]) {
                                            hbb_broadcast, hbb_broadcast_shown, hbb_step, hbb_radio,
                                            hbb_programmes, tv_country, hbb_components, hbb_component};
         hbbweb_init(&hc, &hwa, fetch_wake);
-        static const hbbmedia_actions hma = {hbb_live, hbbweb_media_update, hbb_window};
+        static const hbbmedia_actions hma = {lg_live, hbbweb_media_update, hbb_window};
         hbbmedia_init(&hma, fetch_wake);
         hbbmedia_set_player(app.pl);
         hbbdrm_init(fetch_wake);

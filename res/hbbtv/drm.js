@@ -174,7 +174,10 @@
    * PlayReady initiator, A/V objects therefore play via TVF, as
    * in the TV's HbbTV browser: the polyfill's dash.js players become
    * media.js's shim player (MPD as src to LG's pipeline), media.js redirects src on
-   * the videos of the A/V objects (data-hbbtv-av: MP4, HLS).
+   * the videos of the A/V objects (data-hbbtv-av: MP4, HLS). There are also pages that
+   * hand the licence to the agent and then give the MPD to a <video> of their own: those
+   * go the same way, but only with DASH (their clear clips stay in WebKit) and not if the
+   * page has given the element MediaKeys, because then WebKit can decrypt the video.
    */
   var SELECTIVE = !!(window.__HBBTV_FWD && window.__HBBTV_FWD.selective);
   function routeDash(dj) {
@@ -208,20 +211,27 @@
     } catch (e) { /* no redirection */ }
     var NMP = window.HTMLMediaElement && HTMLMediaElement.prototype;
     var srcDesc = NMP && Object.getOwnPropertyDescriptor(NMP, 'src');
+    var isDash = function (el, url) {
+      return /dash\+xml/i.test(el.getAttribute('type') || '') || /^[^?#]*\.mpd([?#;]|$)/i.test(String(url));
+    };
+    // true: the element and its new source are with LG's pipeline
+    var toLG = function (el, url) {
+      var TM = window.__tvfMedia, av = el.getAttribute('data-hbbtv-av');
+      if (!D.pr || !TM || !TM.adopt || el.__tvfUp) return false;
+      if (!av && (el.tagName !== 'VIDEO' || el.mediaKeys || !isDash(el, url))) return false;
+      console.log('[drm] ' + (av ? 'A/V object' : 'DASH video') + ' after PlayReady initiator: LG pipeline');
+      TM.adopt(el);
+      el.src = url; /* now media.js's setter */
+      return true;
+    };
     if (srcDesc && srcDesc.set) {
       Object.defineProperty(NMP, 'src', {
         configurable: true, enumerable: srcDesc.enumerable, get: srcDesc.get,
-        set: function (v) {
-          var TM = window.__tvfMedia;
-          if (D.pr && TM && TM.adopt && this.getAttribute('data-hbbtv-av') && !this.__tvfUp) {
-            console.log('[drm] A/V object after PlayReady initiator: LG pipeline');
-            TM.adopt(this);
-            this.src = v; /* now media.js's setter */
-            return;
-          }
-          srcDesc.set.call(this, v);
-        }
+        set: function (v) { if (!toLG(this, v)) srcDesc.set.call(this, v); }
       });
+      NMP.setAttribute = function (n, v) {
+        if (String(n).toLowerCase() !== 'src' || !toLG(this, v)) Element.prototype.setAttribute.apply(this, arguments);
+      };
     }
   }
 
