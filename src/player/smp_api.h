@@ -4,7 +4,7 @@
  *
  * Built for webOS 4+/5+: __cxx11 std::string ABI, Load() with a
  * user pointer, constructor with uid. Methods that do not exist on every
- * firmware are bound weakly and there simply report "not supported".
+ * firmware are looked up at run time and there simply report "not supported".
  */
 #pragma once
 
@@ -118,6 +118,9 @@ bool smp_api_flush(smp_api *a);
 bool smp_api_set_time_to_decode(smp_api *a, const char *payload);
 /* Speed of the playback (1 = normal), after Play(). false = the TV cannot do it */
 bool smp_api_set_rate(smp_api *a, double rate);
+/* The sound of this pipeline, below the volume the user has set: from 0 (silent) to
+ * 100 (as it is). It needs a loaded pipeline. false = refused, or not on this firmware */
+bool smp_api_set_volume(smp_api *a, int percent);
 /* The firmware has a function for other speeds and has not refused one so far */
 bool smp_api_has_rates(void);
 

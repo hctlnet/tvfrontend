@@ -36,6 +36,7 @@ struct opt_fns {
     bool (*set_play_rate)(StarfishMediaAPIs *, const char *);
     bool (*render_queue_length)(StarfishMediaAPIs *, int &);
     int64_t (*current_playtime)(StarfishMediaAPIs *);
+    bool (*set_volume)(StarfishMediaAPIs *, const char *);
 };
 
 const opt_fns &opt() {
@@ -47,6 +48,7 @@ const opt_fns &opt() {
         OPT_SYM(set_play_rate, "_ZN17StarfishMediaAPIs11SetPlayRateEPKc");
         OPT_SYM(render_queue_length, "_ZN17StarfishMediaAPIs25getVideoRenderQueueLengthERi");
         OPT_SYM(current_playtime, "_ZN17StarfishMediaAPIs18getCurrentPlaytimeEv");
+        OPT_SYM(set_volume, "_ZN17StarfishMediaAPIs9setVolumeEPKc");
 #undef OPT_SYM
         return r;
     }();
@@ -415,7 +417,7 @@ bool smp_api_load(smp_api *a, const char *payload, smp_event_fn cb, void *user) 
 
 bool smp_api_play(smp_api *a) {
     bool ok = a->inner->Play();
-    acb_request(a, PLAYSTATE_PLAYING);
+    if (ok) acb_request(a, PLAYSTATE_PLAYING);
     return ok;
 }
 
@@ -458,6 +460,17 @@ bool smp_api_set_rate(smp_api *a, double rate) {
     bool ok = opt().set_play_rate(a->inner, payload);
     mt_log("[smp] SetPlayRate(%s) -> %s", payload, ok ? "ok" : "rejected");
     if (!ok) __atomic_store_n(&g_rate_refused, true, __ATOMIC_RELAXED);
+    return ok;
+}
+
+bool smp_api_set_volume(smp_api *a, int percent) {
+    if (!opt().set_volume) return false;
+    /* as umediaserver's client sends it, whose plain setVolume() passes the duration 0, too */
+    char payload[96];
+    std::snprintf(payload, sizeof(payload), "{\"volume\":%d,\"ease\":{\"duration\":0,\"type\":\"Linear\"}}",
+                  percent < 0 ? 0 : percent > 100 ? 100 : percent);
+    bool ok = opt().set_volume(a->inner, payload);
+    mt_log("[smp] setVolume(%s) -> %s", payload, ok ? "ok" : "rejected");
     return ok;
 }
 

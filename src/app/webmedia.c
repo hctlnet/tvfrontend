@@ -64,6 +64,7 @@ enum { T_WINDOW = 101, T_ACK, T_POS, T_EOSDONE, T_ERROR };
 #define ENOUGH_MS 2000   /* with this much of every stream a pipeline can play */
 #define STUCK_MS 1500    /* ... and does so at most 80 ms after its first picture, or never */
 #define STUCK_MAX 2      /* load again this often before giving up */
+#define BAD_MAX 100      /* units in a row that nothing can play: an error for the page */
 #define ACK_STEP (64u << 10)
 #define KEEP_VIDEO (24u << 20) /* units kept for a reload, at most */
 #define KEEP_AUDIO (4u << 20)
@@ -131,6 +132,8 @@ typedef struct wm_stream {
     uint8_t last_kid[16];
     uint32_t last_kid_len;
     char last_sid[256];
+    int bad; /* units in a row that the decoder or the CDM has refused */
+    int64_t drm_wait_since; /* its next unit has been waiting for a key since then, 0 = it is not */
 } wm_stream;
 
 typedef struct wm_session {
@@ -142,6 +145,7 @@ typedef struct wm_session {
     wm_stream *zombies;
     int readers;      /* reader threads still attached to the session */
     int playing;      /* WebKit is playing (STATE) */
+    int volume;       /* the sound as the page wants it (VOLUME): 0 (silent) to 100 */
     int64_t t_hello, t_flush;
     int gone, need_reload, failed;
     int taken; /* the TV has given the decoder of this paused video to another one */
@@ -166,10 +170,9 @@ typedef struct wm_session {
     int stuck;         /* pipelines in a row that did not start although nothing kept them from it */
     char drm_ks[48];   /* key system of the loaded pipeline, "" = without DRM */
     int64_t drm_note;  /* last "waiting for CDM/keys" message */
-    int64_t drm_wait_since;
     uint64_t drm_errors;
     int64_t base, eos_pushed_at;
-    char loaded_codec[2][8];
+    int volume_set;    /* what the pipeline has been told */
     /* pipeline events */
     int64_t frame_pts; /* atomic: PTS of the last shown frame (pipeline time), -1 = none */
     int64_t frame_at;  /* atomic: when frame_pts last changed (ns), 0 = not yet */
@@ -347,9 +350,14 @@ static int open_stream(const wm_stream *st) { return st && !st->closed; }
 /* the stream has ended and nothing of it is left to play */
 static int over(const wm_stream *st) { return st->eos && !st->qh; }
 
+/* under W.lock; locks the session, so that it cannot end before the new stream is there */
 static wm_session *find_session(const char *key) {
-    for (wm_session *s = W.sessions; s; s = s->next)
-        if (!s->finished && !s->gone && !strcmp(s->key, key)) return s;
+    for (wm_session *s = W.sessions; s; s = s->next) {
+        if (strcmp(s->key, key)) continue;
+        pthread_mutex_lock(&s->lock);
+        if (!s->finished && !s->gone) return s;
+        pthread_mutex_unlock(&s->lock);
+    }
     return NULL;
 }
 
@@ -380,6 +388,7 @@ static wm_stream *attach(int fd, const char *json) {
         s->t_hello = now_ns();
         s->frame_pts = -1;
         s->resume = s->end = NO_TIME;
+        s->volume = s->volume_set = 100;
         if (pthread_create(&s->thread, NULL, feeder_main, s) != 0) {
             free(s);
             pthread_mutex_unlock(&W.lock);
@@ -388,6 +397,7 @@ static wm_stream *attach(int fd, const char *json) {
         }
         s->next = W.sessions;
         W.sessions = s;
+        pthread_mutex_lock(&s->lock);
         mt_log("[webmedia] new session %s", s->key);
     }
     wm_stream *st = calloc(1, sizeof(*st));
@@ -398,7 +408,6 @@ static wm_stream *attach(int fd, const char *json) {
         st->last_end = st->target = st->max_pts = NO_TIME;
         st->speed = 1;
         pthread_mutex_init(&st->wlock, NULL);
-        pthread_mutex_lock(&s->lock);
         wm_stream *old = s->st[video];
         if (old) { /* same stream reconnected: the old one is done (freed on teardown) */
             old->closed = 1;
@@ -409,13 +418,15 @@ static wm_stream *attach(int fd, const char *json) {
         }
         s->st[video] = st;
         s->readers++;
-        if (s->loaded) s->need_reload = 1; /* stream joined after the load */
+        s->need_reload = 1; /* a pipeline that is there, or being loaded, does not know it */
         pthread_cond_broadcast(&s->cond);
         pthread_mutex_unlock(&s->lock);
         mt_log("[webmedia] %s: %s connected", s->key, video ? "video" : "audio");
         char w[48];
         int n = snprintf(w, sizeof(w), "{\"window\":%u}", video ? WINDOW_VIDEO : WINDOW_AUDIO);
         send_msg(st, T_WINDOW, w, (size_t) n);
+    } else {
+        pthread_mutex_unlock(&s->lock);
     }
     pthread_mutex_unlock(&W.lock);
     cJSON_Delete(j);
@@ -432,7 +443,14 @@ static void on_caps(wm_stream *st, const char *json) {
     const cJSON *c = cJSON_GetObjectItemCaseSensitive(j, "codec");
     if (cJSON_IsString(c)) {
         wm_session *s = st->sess;
-        if (st->have_caps && strcmp(st->codec, c->valuestring) && s->loaded) s->need_reload = 1;
+        if (st->have_caps && strcmp(st->codec, c->valuestring)) {
+            /* the units of the old codec are not for the new pipeline */
+            while (st->qh) skip_head(st);
+            drop_queue(st);
+            st->key_seen = 0;
+            send_ack(st);
+            s->need_reload = 1;
+        }
         snprintf(st->codec, sizeof(st->codec), "%s", c->valuestring);
         st->width = (int) jnum(j, "width", 0);
         st->height = (int) jnum(j, "height", 0);
@@ -443,7 +461,7 @@ static void on_caps(wm_stream *st, const char *json) {
         const cJSON *pr = cJSON_GetObjectItemCaseSensitive(j, "protection");
         snprintf(st->protection, sizeof(st->protection), "%s", cJSON_IsString(pr) ? pr->valuestring : "");
         if (cJSON_IsString(pr)) {
-            if (!st->drm && s->loaded && !s->drm_ks[0]) s->need_reload = 1;
+            if (!st->drm && !s->drm_ks[0]) s->need_reload = 1;
             st->drm = 1;
         }
         st->have_caps = 1;
@@ -508,7 +526,7 @@ static void *reader_main(void *arg) {
                 if (it->crypto) {
                     st->drm = 1;
                     /* loaded without DRM (no hint in the caps): now reload with DRM */
-                    if (s->loaded && !s->drm_ks[0] && !s->need_reload) {
+                    if (s->loads && !s->drm_ks[0] && !s->need_reload) {
                         s->need_reload = 1;
                         mt_log("[webmedia] %s: %s encrypted - new pipeline with DRM", s->key,
                                st->video ? "video" : "audio");
@@ -600,7 +618,12 @@ static void *reader_main(void *arg) {
                 cJSON_Delete(j);
             }
         } else if (type == M_VOLUME) {
-            mt_log("[webmedia] %s: volume %s", s->key, b);
+            cJSON *j = cJSON_Parse(b);
+            if (j && !st->video) {
+                double v = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "mute")) ? 0 : jnum(j, "volume", 1);
+                s->volume = v >= 1 ? 100 : v > 0 ? (int) (v * 100 + 0.5) : 0;
+            }
+            cJSON_Delete(j);
         }
         pthread_cond_broadcast(&s->cond);
         pthread_mutex_unlock(&s->lock);
@@ -660,9 +683,11 @@ static void *accept_main(void *arg) {
  * (for 20 s, then it fails with 601). A video that the page has paused gets a new pipeline when it
  * plays again. Either a Feed() or error 600 tells, whichever comes first; with s->lock held */
 static void lose_decoder(wm_session *s) {
-    if (s->taken) return;
-    if (s->playing) s->failed = 1;
-    else s->taken = s->need_reload = 1;
+    if (s->taken || s->failed) return;
+    if (s->playing) {
+        send_error(s, "decoder unloaded");
+        s->failed = 1;
+    } else s->taken = s->need_reload = 1;
 }
 
 static void event_cb(int type, int64_t num, const char *str, void *user) {
@@ -696,7 +721,7 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
     case SMP_EV_STR_VIDEO_INFO: {
         mt_log("[webmedia] %s: VIDEO_INFO %s", s->key, str ? str : "");
         /* picture size for the exported window (source): otherwise the size of the
-         * last live picture would apply - with a different size (arte 768x432 after
+         * last live picture would apply - with a different size (768x432 after
          * a 720p channel) the crop is wrong. Changes with the quality level */
         const char *w = str ? strstr(str, "\"width\"") : NULL, *h = str ? strstr(str, "\"height\"") : NULL;
         const char *wc = w ? strchr(w, ':') : NULL, *hc = h ? strchr(h, ':') : NULL;
@@ -742,7 +767,8 @@ static const char *starfish_audio(const wm_stream *a) {
     if (!strcmp(a->codec, "AAC")) return "AAC";
     if (!strcmp(a->codec, "AC3")) return "AC3";
     if (!strcmp(a->codec, "EAC3")) return "AC3 PLUS";
-    return NULL; /* MPEG audio: the live player decodes it itself - not here yet */
+    if (!strcmp(a->codec, "MPA")) return "MP3"; /* all layers, see the live player */
+    return NULL;
 }
 
 static int build_payload(wm_session *s, char *out, size_t cap) {
@@ -789,7 +815,6 @@ static int build_payload(wm_session *s, char *out, size_t cap) {
         hevc ? 3840 : 1920, hevc ? 2160 : 1080);
     ADD("}}]}");
 #undef ADD
-    if (aname && v) snprintf(s->loaded_codec[0], sizeof(s->loaded_codec[0]), "%s", a->codec);
     return n < (int) cap ? 0 : -1;
 }
 
@@ -889,6 +914,7 @@ static int get_api(wm_session *s) {
     wake();
     pthread_mutex_lock(&s->lock);
     while (s->req_api && !s->gone) timed_wait(&s->cond, &s->lock, 100);
+    s->req_api = 0;
     return s->api != NULL;
 }
 
@@ -900,6 +926,7 @@ static void put_api(wm_session *s) {
     pthread_mutex_lock(&s->lock);
     while (s->req_release) timed_wait(&s->cond, &s->lock, 100);
     s->loaded = s->play_issued = s->fed_any = s->eos_pushed = s->ended = 0;
+    s->volume_set = 100;
     flag_set(&s->load_completed, 0);
     flag_set(&s->has_picture, 0);
     flag_set(&s->has_played, 0);
@@ -1081,19 +1108,19 @@ static int feed_one(wm_session *s, wm_stream *st) {
             item_free(it);
             return 1;
         }
-        if (!s->drm_wait_since) s->drm_wait_since = now;
+        if (!st->drm_wait_since) st->drm_wait_since = now;
         if (now - s->drm_note > 2000 * MS) {
             s->drm_note = now;
             mt_log("[webmedia] %s: %s waiting (%s)", s->key, video ? "video" : "audio", why);
         }
-        if (now - s->drm_wait_since > 20000 * MS) {
+        if (now - st->drm_wait_since > 20000 * MS) {
             send_error(s, "DRM: no key");
             s->failed = 1;
         }
         requeue(st, it, 50);
         return 0;
     }
-    s->drm_wait_since = 0;
+    st->drm_wait_since = 0;
     if (sv == SVP_FAIL && s->drm_errors++ % 100 == 0)
         mt_log("[webmedia] %s: %s dropped: %s (%llu)", s->key, video ? "video" : "audio", why,
                (unsigned long long) s->drm_errors);
@@ -1106,8 +1133,13 @@ static int feed_one(wm_session *s, wm_stream *st) {
         return 0;
     }
     if (r == SMP_FEED_ERROR) {
-        mt_log("[webmedia] %s: Feed(%s) error: %s", s->key, video ? "V" : "A", reply);
+        if (st->bad % 100 == 0) mt_log("[webmedia] %s: Feed(%s) error: %s", s->key, video ? "V" : "A", reply);
         if (strstr(reply, "Unloading")) lose_decoder(s);
+    }
+    if (r != SMP_FEED_ERROR && sv != SVP_FAIL) st->bad = 0;
+    else if (++st->bad == BAD_MAX && !st->closed && !s->failed && !s->taken) {
+        send_error(s, video ? "the video cannot be decoded" : "the sound cannot be decoded");
+        s->failed = 1;
     }
     s->fed_any = 1;
     int64_t end = it->pts + (it->dur > 0 ? it->dur : 0);
@@ -1121,10 +1153,11 @@ static int feed_one(wm_session *s, wm_stream *st) {
 
 /* The pipeline has all it needs to play (asked when it takes nothing more at the moment) */
 static int enough_to_play(const wm_session *s) {
-    if (s->drm_wait_since) return 0; /* the page is still fetching the licence */
     for (int i = 0; i < 2; i++) {
         const wm_stream *st = s->st[i];
-        if (!s->in_pipe[i] || !open_stream(st) || st->eos || st->qh) continue; /* complete, or full */
+        if (!s->in_pipe[i] || !open_stream(st)) continue;
+        if (st->drm_wait_since) return 0; /* the page is still fetching the licence */
+        if (st->eos || st->qh) continue; /* complete, or full */
         if (st->last_end == NO_TIME || st->last_end < s->wanted + ENOUGH_MS * MS) return 0;
     }
     return 1;
@@ -1132,7 +1165,9 @@ static int enough_to_play(const wm_session *s) {
 
 /* feed until the session ends or has to be reloaded (under s->lock) */
 static void feed_loop(wm_session *s) {
-    int64_t next_pos = 0;
+    int64_t next_pos = 0, next_play = 0, next_volume = 0;
+    for (int i = 0; i < 2; i++)
+        if (s->st[i]) s->st[i]->drm_wait_since = s->st[i]->bad = 0;
     while (!s->gone && !s->need_reload && !s->failed) {
         int64_t now = now_ns();
         /* the position, also while the decoder is still being filled. (The
@@ -1144,8 +1179,19 @@ static void feed_loop(wm_session *s) {
             if (pos != NO_TIME) send_pos(s, pos);
             next_pos = now + POS_MS * MS;
         }
+        /* the volume, before the first sound */
+        if (s->in_pipe[0] && s->volume != s->volume_set && now >= next_volume &&
+            (flag_get(&s->load_completed) || s->fed_any)) {
+            int v = s->volume, last = flag_get(&s->load_completed);
+            pthread_mutex_unlock(&s->lock);
+            int ok = smp_api_set_volume(s->api, v);
+            pthread_mutex_lock(&s->lock);
+            if (ok || last) s->volume_set = v; /* a loaded pipeline that refuses it does so again */
+            else next_volume = now + 100 * MS;
+            continue;
+        }
         /* play/pause like WebKit */
-        if (s->playing && !s->play_issued && (flag_get(&s->load_completed) || s->fed_any)) {
+        if (s->playing && !s->play_issued && now >= next_play && (flag_get(&s->load_completed) || s->fed_any)) {
             double speed = s->st[s->in_pipe[1]]->speed;
             pthread_mutex_unlock(&s->lock);
             int ok = smp_api_play(s->api);
@@ -1156,7 +1202,7 @@ static void feed_loop(wm_session *s) {
                 s->play_issued = 1;
                 s->played_at = now_ns();
                 s->ready_at = 0;
-            }
+            } else next_play = now + 100 * MS;
             continue;
         }
         if (!s->playing && s->play_issued) {
@@ -1252,8 +1298,8 @@ static void *feeder_main(void *arg) {
         }
         if (!s->api && !get_api(s)) continue;
         /* during get_api the lock was free: a FLUSH may have emptied the queues
-         * (2 Nov: ORF seek while the live picture was being handed over,
-         * v->qh == NULL -> crash) - so check again */
+         * (a seek while the live picture was being handed over: v->qh was NULL) -
+         * so check again */
         if (!ready_to_load(s)) continue;
         if (!plan_load(s)) {
             timed_wait(&s->cond, &s->lock, 20);
@@ -1286,14 +1332,15 @@ static void *feeder_main(void *arg) {
         for (int i = 0; i < 2; i++)
             if (s->st[i]) s->st[i]->in_epoch = s->in_pipe[i];
         char payload[4096];
-        if (build_payload(s, payload, sizeof(payload)) != 0) {
+        cbctx *ctx = calloc(1, sizeof(*ctx));
+        if (!ctx || build_payload(s, payload, sizeof(payload)) != 0) {
+            free(ctx);
             send_error(s, "format not supported");
             s->failed = 1;
             while (!s->gone && !s->need_reload) timed_wait(&s->cond, &s->lock, 100);
             s->failed = 0;
             continue;
         }
-        cbctx *ctx = calloc(1, sizeof(*ctx));
         ctx->s = s;
         ctx->gen = __atomic_add_fetch(&s->gen, 1, __ATOMIC_RELEASE);
         free(s->ctx);
@@ -1315,7 +1362,6 @@ static void *feeder_main(void *arg) {
         }
         s->loaded = 1;
         feed_loop(s);
-        if (s->failed) send_error(s, "decoder unloaded");
         s->resume = position(s);
         /* While the page is paused the sinks deliver nothing, not even after a
          * seek: until it plays again the old picture is better than none */
@@ -1329,6 +1375,8 @@ static void *feeder_main(void *arg) {
             if (s->failed) drop_list(&s->st[i]->kh, &s->st[i]->kt, &s->st[i]->kbytes);
             else refill(s->st[i]);
         }
+        /* the page knows about the error: nothing more until it plays something else, or seeks */
+        while (s->failed && !s->gone && !s->need_reload) timed_wait(&s->cond, &s->lock, 100);
         s->failed = 0;
         if (s->taken) mt_log("[webmedia] %s: without a decoder until it plays again", s->key);
         while (!s->gone && s->taken && !s->playing) {
@@ -1428,6 +1476,7 @@ static void free_session(wm_session *s) {
     if (left) return; /* better a small leak than a use-after-free */
     for (int i = 0; i < 2; i++)
         if (s->st[i]) free_stream(s->st[i]);
+    if (s->api) smp_api_destroy(s->api); /* created while the page has left */
     while (s->zombies) {
         wm_stream *z = s->zombies;
         s->zombies = z->zombie;
@@ -1464,7 +1513,7 @@ void webmedia_poll(void) {
         int want_api = s->req_api && !s->api, want_release = s->req_release;
         pthread_mutex_unlock(&s->lock);
         if (want_release) release_api(s);
-        /* a page that is only preloaded must not take the decoder from the
+        /* a page that nobody sees must not take the decoder from the
          * live picture: its playback waits until the app is shown */
         if (want_api && (!W.act.may_play || W.act.may_play())) create_api(s);
         /* the same goes for the video window: it belongs to the live picture until
