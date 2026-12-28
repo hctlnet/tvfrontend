@@ -5,6 +5,7 @@
 #include "cJSON.h"
 #include "log.h"
 
+#include <arpa/inet.h>
 #include <fnmatch.h>
 #include <pthread.h>
 #include <regex.h>
@@ -121,19 +122,24 @@ int egress_load(const char *path, const char *host) {
     return 0;
 }
 
+/* under g_lock: the tag of the channel g_cur_name */
+static void find_tag(void) {
+    g_tag_cur = 0;
+    for (int i = 0; g_cur_name[0] && i < g_ntag && !g_tag_cur; i++)
+        if (!strcmp(g_tag[i].channel, g_cur_name)) {
+            g_tag_cur = 1;
+            snprintf(g_tag_proxy, sizeof(g_tag_proxy), "%s", g_tag[i].proxy);
+        }
+}
+
 void egress_set_channel(const char *name) {
     int idx = -1;
     for (int i = 0; name && *name && i < g_nchan && idx < 0; i++)
         if (regexec(&g_chan[i].re, name, 0, NULL, 0) == 0) idx = i;
     pthread_mutex_lock(&g_lock);
     g_cur = idx;
-    g_tag_cur = 0;
-    for (int i = 0; name && *name && i < g_ntag && !g_tag_cur; i++)
-        if (!strcmp(g_tag[i].channel, name)) {
-            g_tag_cur = 1;
-            snprintf(g_tag_proxy, sizeof(g_tag_proxy), "%s", g_tag[i].proxy);
-        }
     snprintf(g_cur_name, sizeof(g_cur_name), "%s", name ? name : "");
+    find_tag();
     int tag = g_tag_cur, mode = g_mode;
     char tp[256];
     snprintf(tp, sizeof(tp), "%s", tag ? g_tag_proxy : g_fixed);
@@ -158,8 +164,10 @@ static const char *match_host(const host_rule *r, int n, const char *host) {
 
 /* Hosts on the local network (tvh, gateway, proxies) always direct */
 static int local_host(const char *h) {
-    return !strncmp(h, "192.168.", 8) || !strncmp(h, "10.", 3) || !strcmp(h, "127.0.0.1") || !strcasecmp(h, "localhost") ||
-           !strncmp(h, "172.16.", 7);
+    struct in_addr a;
+    if (inet_pton(AF_INET, h, &a) != 1) return !strcasecmp(h, "localhost");
+    uint32_t ip = ntohl(a.s_addr);
+    return ip >> 24 == 127 || ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8;
 }
 
 /* host:port is enough for a proxy: adds http:// (malloc) */
@@ -267,5 +275,6 @@ void egress_set_tag_rules(const char *const *channels, const char *const *proxie
     free(g_tag);
     g_tag = r;
     g_ntag = k;
+    find_tag(); /* also for the channel that is on */
     pthread_mutex_unlock(&g_lock);
 }
