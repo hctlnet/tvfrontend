@@ -24,7 +24,7 @@ static int vis, channel, sel, nb;
 static double focus_id;
 
 /* options of the open selection */
-static const char *opt_action[4];
+static const char *opt_action[RECDLG_OPTIONS];
 static int n_opt;
 
 static const cJSON *bcast(int i) { return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(data, "broadcasts"), i); }
@@ -154,29 +154,42 @@ static cJSON *opt_for;
 static void on_option(void *user, int i) {
     (void) user;
     if (!opt_for || i < 0 || i >= n_opt) return;
-    if (act.action) act.action(opt_action[i], opt_for, channel, region[0] ? region : NULL);
+    if (!strcmp(opt_action[i], "search")) {
+        if (act.search) act.search(jstr(opt_for, "title"));
+    } else if (act.action) {
+        act.action(opt_action[i], opt_for, channel, region[0] ? region : NULL);
+    }
+}
+
+int recdlg_options(const cJSON *b, const char **labels, const char **action) {
+    int n = 0;
+    const char *rec = jstr(b, "rec");
+    if (*rec) {
+        labels[n] = !strcmp(rec, "recording") ? _("Stop recording") : _("Cancel recording");
+        action[n++] = "cancel";
+    } else {
+        labels[n] = _("Record");
+        action[n++] = "record";
+    }
+    if (has(b, "autorecId")) {
+        labels[n] = _("Delete series recording");
+        action[n++] = "cancelSeries";
+    } else if (jnum(b, "id")) {
+        labels[n] = _("Record series");
+        action[n++] = "recordSeries";
+    }
+    if (*jstr(b, "title")) {
+        labels[n] = _("Other showings");
+        action[n++] = "search";
+    }
+    return n;
 }
 
 static void actions(void) {
     const cJSON *b = data && sel < nb ? bcast(sel) : NULL;
     if (!b) return;
-    const char *labels[4];
-    n_opt = 0;
-    const char *rec = jstr(b, "rec");
-    if (*rec) {
-        labels[n_opt] = !strcmp(rec, "recording") ? _("Stop recording") : _("Cancel recording");
-        opt_action[n_opt++] = "cancel";
-    } else {
-        labels[n_opt] = _("Record");
-        opt_action[n_opt++] = "record";
-    }
-    if (has(b, "autorecId")) {
-        labels[n_opt] = _("Delete series recording");
-        opt_action[n_opt++] = "cancelSeries";
-    } else if (jnum(b, "id")) {
-        labels[n_opt] = _("Record series");
-        opt_action[n_opt++] = "recordSeries";
-    }
+    const char *labels[RECDLG_OPTIONS];
+    n_opt = recdlg_options(b, labels, opt_action);
     cJSON_Delete(opt_for);
     opt_for = cJSON_Duplicate(b, 1);
     char t[256];

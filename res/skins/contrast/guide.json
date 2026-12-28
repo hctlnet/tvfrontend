@@ -613,7 +613,7 @@
           {
            "type": "label",
            "style": "gd_hint",
-           "text": "{hint.view}"
+           "text": "{hint.view}  ·  {@long: search}"
           }
          ]
         }

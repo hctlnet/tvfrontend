@@ -31,7 +31,7 @@ as `ui.size` and `ui.guide_span`; `SIZE <percent> [hours]` sets them over the
 debug port.
 
 Groups of screens: `banner` (banner, number, timeshift, message, busy, the turning dish),
-`guide` (channel list and programme guide), `list` (all services), `info`
+`guide` (channel list and programme guide, the search in it), `list` (all services), `info`
 (programme information), `radio`, `recordings` (the recordings and the dialog to
 record) and `menu` (settings, selection lists, reception and scan).
 
@@ -213,7 +213,7 @@ by `params`: `"rows": "@rows.count"` is the number of rows of the list `rows`,
 | `tshift` | `l1`, `l2` |
 | `message` | `text`, `error` |
 | `busy` | - |
-| `guide`, `list`, `recordings`, `recdlg`, `info`, `radio`, `choice`, `settings`, `server`, `spectrum` | see below |
+| `guide`, `search`, `list`, `recordings`, `recdlg`, `info`, `radio`, `choice`, `settings`, `server`, `spectrum` | see below |
 | `dish`, `dish_page` | `title`, `sub`; the box `sky` is where the code draws the dish. `dish` is the small picture above the live picture, `dish_page` the one above the page for reception and the spectrum |
 
 The guide (`guide.json`) is one screen with two views, the channel list with
@@ -256,6 +256,16 @@ its group or of the page), `lcn`, `name`, `provider`, `kind`, `hbbtv`, `mux`,
 (encrypted), `channel` (a channel has it). List `groups` (kind `group`, the
 selection window): `label`, `n`, `sel`, `cur`. `params`: `rows` (at most 16,
 default 10).
+
+Search in the guide (`search.json`): `typing` (the keyboard is shown, else what was
+found), `text` (with a mark at its end while it is typed), `all` (it looks in all the
+texts) and `in` (where it looks, as a text), `count`, `msg` (what stands there instead of
+the rows; while typing a note), `loading`, `recents` (how many of the last searches there
+are), the key hints `k.red`, `k.green`, `k.yellow`, `k.blue` (empty: none), `foot`. The
+keyboard is the list `keyrows` as in the settings, here with seven rows. List `recent`
+(kind `word`): `label`, `sel`. List `rows` (kind `row`): `sel`, `day`, `time`, `now` (it
+runs), `num`, `name`, `logo`, `rec`, `title`, `sep1`, `sub`, `plot`, `recorded`, `series`.
+`params`: `rows` (at most 32, default 8).
 
 Recordings (`recordings.json`): `folder` (the one that is open), `num`,
 `count`, `pos` ("3 / 24"), `empty` (what stands there instead of a list),

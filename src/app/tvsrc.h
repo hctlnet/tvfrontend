@@ -46,6 +46,10 @@ typedef struct {
     /* a channel's schedule from now (tvsrc_schedule, also after timer
      * changes): channel, name, icon, broadcasts (up to 12, 24 h) */
     void (*schedule)(cJSON *schedule);
+    /* what a search found (tvsrc_search, also after timer changes): text, total,
+     * events: as the broadcasts, with channel, name, icon; error, if tvh
+     * refused */
+    void (*found)(cJSON *found);
     void (*connected)(int up); /* connection to tvh (ready or gone) */
     void (*noaccess)(void);    /* tvh refuses the user (login wrong or missing) */
 } tvsrc_actions;
@@ -65,6 +69,12 @@ void tvsrc_grid(int64_t start, int64_t duration);
 /* schedule of channel num -> act.schedule; region: that of this regional
  * variant (NULL = of the one chosen) */
 void tvsrc_schedule(int num, const char *region);
+
+/* search the whole guide of tvh for a text, in the titles or (all) also in the
+ * subtitles, descriptions and names -> act.found; the first 200 events. It is
+ * the schedule of the channels, not that of their other regional variants.
+ * NULL or "" ends it. */
+void tvsrc_search(const char *text, int all);
 
 /* process messages from tvh, clean up (main loop) */
 void tvsrc_poll(void);
