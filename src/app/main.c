@@ -96,6 +96,7 @@
  * bindToCurrentChannel() 40-70 ms apart whenever it moves the picture -
  * stopping and restarting the subscription each time was ~0.4 s without picture */
 #define HBB_BC_OFF_MS 500
+#define HBB_BC_ON_MS 2000 /* picture returned by the page: time for it to start a video instead */
 #define OSD_INFO_MS 8000
 #define STALL_MS 10000     /* this long without a new frame although the stream is flowing: reconnect */
 #define RETRY_HINT_MS 3000 /* this long without a reply from tvh: hint "not responding" */
@@ -146,6 +147,7 @@ typedef struct {
     int hbb_media_on;     /* ... because the page's media are playing */
     int hbb_bc_off;       /* ... because the page stopped the TV picture */
     uint32_t hbb_bc_off_at; /* the page's stop() pending until then (HBB_BC_OFF_MS), 0 = none */
+    uint32_t hbb_bc_on_at;  /* the picture that the page has returned comes back then (HBB_BC_ON_MS) */
     int hbb_prestarted;
     int pointer;
     uint32_t mouse_at, ok_pending;
@@ -1676,7 +1678,8 @@ static void hbb_media(int playing) {
     hbb_live_apply();
 }
 
-static void hbb_broadcast(int on) {
+static void hbb_broadcast(int on, int returned) {
+    app.hbb_bc_on_at = 0;
     if (on && app.hbb_bc_off_at) {
         app.hbb_bc_off_at = 0; /* stopped and bound again at once: the picture keeps running */
         mt_log("[app] HbbTV: TV picture stopped and back at once - left running");
@@ -1687,19 +1690,65 @@ static void hbb_broadcast(int on) {
         return;
     }
     if (app.hbb_bc_off == !on) return;
+    if (returned) {
+        app.hbb_bc_on_at = (SDL_GetTicks() + HBB_BC_ON_MS) | 1;
+        return;
+    }
     app.hbb_bc_off = !on;
     mt_log("[app] HbbTV: TV picture back");
     hbb_live_apply();
 }
 
-/* main loop: a pending stop() of the page takes effect */
+/* main loop: a pending stop() or release() of the page takes effect */
 static void hbb_broadcast_tick(void) {
+    if (app.hbb_bc_on_at && (int32_t) (SDL_GetTicks() - app.hbb_bc_on_at) >= 0) {
+        app.hbb_bc_on_at = 0;
+        app.hbb_bc_off = 0;
+        mt_log("[app] HbbTV: TV picture returned by the app%s", app.hbb_media_on ? " - after its video" : "");
+        hbb_live_apply();
+    }
     if (!app.hbb_bc_off_at || (int32_t) (SDL_GetTicks() - app.hbb_bc_off_at) < 0) return;
     app.hbb_bc_off_at = 0;
     app.hbb_bc_off = 1;
     mt_log("[app] HbbTV: TV picture stopped by the app");
     hbb_live_apply();
 }
+
+static int hbb_broadcast_shown(void) {
+    player_status st;
+    player_status_get(app.pl, &st);
+    return !app.hbbtv_live_off && st.active && st.first_frame;
+}
+
+static void hbb_step(int dir) { tvsrc_step(dir); }
+
+/* events of the channel, the running one first */
+#define HBB_PROGRAMMES 24
+static char *hbb_programmes(void) {
+    static tvsrc_event ev[HBB_PROGRAMMES * 2];
+    int n = tvsrc_events(app.channel, ev, HBB_PROGRAMMES * 2), sent = 0;
+    int64_t now = time(NULL);
+    cJSON *a = cJSON_CreateArray();
+    for (int i = 0; i < n && i < HBB_PROGRAMMES * 2 && sent < HBB_PROGRAMMES; i++) {
+        if (ev[i].stop <= now) continue;
+        /* short text of the event: tvh has it as summary or subtitle, or only one text at all */
+        const char *text = ev[i].summary[0] ? ev[i].summary : ev[i].subtitle[0] ? ev[i].subtitle : ev[i].text;
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", ev[i].title);
+        if (text[0]) cJSON_AddStringToObject(o, "text", text);
+        if (ev[i].text[0]) cJSON_AddStringToObject(o, "long", ev[i].text);
+        cJSON_AddNumberToObject(o, "start", (double) ev[i].start);
+        cJSON_AddNumberToObject(o, "duration", (double) (ev[i].stop - ev[i].start));
+        if (ev[i].age) cJSON_AddNumberToObject(o, "age", ev[i].age);
+        cJSON_AddItemToArray(a, o);
+        sent++;
+    }
+    char *s = cJSON_PrintUnformatted(a);
+    cJSON_Delete(a);
+    return s;
+}
+
+static int hbb_radio(void) { return tvsrc_channel_radio(app.channel); }
 
 static void hbb_video(int x, int y, int w, int h) { player_set_video_rect(app.pl, x, y, w, h); }
 
@@ -1760,7 +1809,7 @@ static void hbb_source(int w, int h) { player_set_video_source(app.pl, w, h); }
 
 static void hbb_closed(void) {
     app.hbb_bc_off = 0; /* without an app the TV picture applies again */
-    app.hbb_bc_off_at = 0;
+    app.hbb_bc_off_at = app.hbb_bc_on_at = 0;
     app.hbb_pre_at = SDL_GetTicks() + HBB_PRELOAD_MS; /* if the user stays on the channel: preload again */
     /* WebKit was playing itself: the media server returns the live picture
      * once WebKit's pipeline is gone (otherwise both would fight over the decoder) */
@@ -2475,8 +2524,8 @@ static struct {
     pthread_mutex_t lock;
     pthread_cond_t cond;
     int done;
-    char lang[16], keyboard[16];
-} g_tvlang = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, "", ""};
+    char lang[16], keyboard[16], country[8];
+} g_tvlang = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, "", "", ""};
 
 static void on_tv_lang(const char *reply, void *user) {
     (void) user;
@@ -2503,6 +2552,26 @@ static void on_tv_lang(const char *reply, void *user) {
 /* ask for it: 0 = an answer will come */
 static int tv_language_ask(void) {
     return luna_call("luna://com.webos.settingsservice/getSystemSettings", "{\"keys\":[\"localeInfo\"]}", on_tv_lang, NULL);
+}
+
+/* country the TV is set to ("AUT"), for the pages of the broadcasters */
+static void on_tv_country(const char *reply, void *user) {
+    (void) user;
+    cJSON *j = reply ? cJSON_Parse(reply) : NULL;
+    const char *c = jstr(cJSON_GetObjectItemCaseSensitive(j, "settings"), "country");
+    if (c && strlen(c) == 3) {
+        pthread_mutex_lock(&g_tvlang.lock);
+        snprintf(g_tvlang.country, sizeof(g_tvlang.country), "%s", c);
+        pthread_mutex_unlock(&g_tvlang.lock);
+        mt_log("[app] TV country: %s", c);
+    }
+    cJSON_Delete(j);
+}
+
+static void tv_country(char *out, size_t n) {
+    pthread_mutex_lock(&g_tvlang.lock);
+    snprintf(out, n, "%s", g_tvlang.country);
+    pthread_mutex_unlock(&g_tvlang.lock);
 }
 
 /* language of the TV's keyboard, "" = not known */
@@ -3076,6 +3145,9 @@ int main(int argc, char *argv[]) {
         char lang[16] = "";
         int asked = tv_language_ask() == 0;
         if (!asked) mt_log("[app] TV language: no Luna");
+        else
+            luna_call("luna://com.webos.settingsservice/getSystemSettings",
+                      "{\"category\":\"option\",\"keys\":[\"country\"]}", on_tv_country, NULL);
         if (cJSON_IsString(lg) && lg->valuestring[0] && strcmp(lg->valuestring, "auto"))
             snprintf(lang, sizeof(lang), "%s", lg->valuestring);
         else if (asked) tv_ui_language(lang, sizeof(lang));
@@ -3161,7 +3233,8 @@ int main(int argc, char *argv[]) {
             snprintf(hc.media_sock, sizeof(hc.media_sock), "%s", webmedia_socket());
         hc.player = hbb_player();
         static const hbbweb_actions hwa = {hbb_video,     hbb_closed,    hbb_dvb_ids,
-                                           hbb_broadcast, hbb_components, hbb_component};
+                                           hbb_broadcast, hbb_broadcast_shown, hbb_step, hbb_radio,
+                                           hbb_programmes, tv_country, hbb_components, hbb_component};
         hbbweb_init(&hc, &hwa, fetch_wake);
         static const hbbmedia_actions hma = {hbb_live, hbbweb_media_update, hbb_window};
         hbbmedia_init(&hma, fetch_wake);

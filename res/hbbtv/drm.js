@@ -156,7 +156,7 @@
         if (!caps)
           caps = new DOMParser().parseFromString(
             '<profilelist><ui_profile name="OITF_HD_UIPROF+DVB_S+TRICKMODE+DRM"><ext><parentalcontrol schemes="dvb-si">true' +
-            '</parentalcontrol></ext></ui_profile><download_profile name="DL_MP4"/>' +
+            '</parentalcontrol><clientMetadata type="dvb-si">true</clientMetadata></ext></ui_profile>' +
             '<audio_profile name="MPEG1_L3" type="audio/mpeg"/>' +
             '<audio_profile name="MP4_HEAAC" type="audio/mp4" transport="dash" DRMSystemID="' + DRMID + '"/>' +
             (EME ? video(false, true) + video(true, true)
@@ -167,10 +167,6 @@
       }, configurable: true
     });
   } catch (e) { /* ignore */ }
-  var has = proto.hasCapability;
-  proto.hasCapability = function (c) {
-    return /\+DRM|PLAYREADY/i.test(String(c)) || (typeof has === 'function' ? has.call(this, c) : false);
-  };
   /*
    * The renderer plays media itself (media.js in selective mode): PlayReady via the
    * agent only works in LG's pipeline with the TV's DRM client (for WebKit there

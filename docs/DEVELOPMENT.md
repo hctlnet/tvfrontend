@@ -232,6 +232,31 @@ apps pick their content by them). A tvh with the HTSP extension sends them in th
 `TVF_PMT_FALLBACK`) reads them from PAT and SDT of the pass stream. They are reset with
 every playback, so a recording's ids do not stay with the live channels after it.
 
+The `video/broadcast` object follows the states of TS 102 796, table A.1 (unrealized, connecting,
+presenting, stopped). Only an object that is bound to the channel decides about the picture and its
+rectangle. Without one the picture is TVF's and fills the screen (annex H.2). `release()` and a new
+page of the app give the picture back. TVF waits 2 s before it starts the channel again, because a
+page often releases it to play a video of its own. `setChannel(null)` and an app that was started by
+its http(s) URL are broadcast-independent (A.2.4.1): they cannot bind to the channel any more.
+
+The keyset of an app is empty until the app sets it, and `keyset.value` says so, as 7.2.5 of the OIPF
+DAE asks for. There are pages that only set their keys after they have found 0 there, and others that
+wait for keys without ever setting any: these get all keys once the user has opened them, which
+10.2.2.1 of TS 102 796 allows. An app that starts by itself gets the digits and the playback keys
+after its first key (10.2.2.1).
+
+The page also gets the running and the following programme with their parental rating, the search in the
+known events of the channel (`oipfSearchManager`), and the country that is set on the TV.
+
+The OIPF replacement differs from the standards in these points:
+* `getSIDescriptors()` returns null, and `programmeID` is undefined, because HTSP does not carry them.
+* `setChannel()` to a DVB triplet only finds the current channel. For all others it reports error 5.
+* The volume of the TV picture cannot be changed, and `setVolume()` of the broadcast object returns false.
+* The video codec of a component is named as tvheadend names it, and `encrypted` is always false.
+* `bindToCurrentChannel()` while a video of the page is still playing stays in "connecting"; it does
+  not report an error.
+* `requestAccessToDistinctiveIdentifier()` always refuses.
+
 Selecting the current channel again (channel list, EPG, digits) does not restart
 it as long as it is playing cleanly – only the banner appears (in timeshift
 playback stays time-shifted). If the stream has dropped, has no picture yet, or
