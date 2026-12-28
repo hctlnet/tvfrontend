@@ -448,6 +448,11 @@ blocks http scripts on https pages (mixed content).
 segments one by one and is renewed less often than the delay it suggests. Otherwise the
 player reaches the end of the list and stands still until the next manifest arrives.
 
+`polyfill.js` also makes `SourceBuffer.remove()` start a microsecond earlier. In live streams that
+count their time from 1970, WebKit otherwise often leaves the first frame of a buffered range behind,
+because the page can only pass the start as a rounded number. A player that then jumps back in front
+of this frame finds video in the buffer and may not load any more.
+
 For the pages the relay is an HTTP proxy. It asks the servers to keep the connection open, as a
 browser does, and finds the end of an answer itself (length, chunks). There are servers that cut
 their files short after a request with `Connection: close`.

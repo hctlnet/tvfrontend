@@ -567,6 +567,19 @@
     }
   }
 
+  // Live streams often count their time from 1970. Such a number leaves a double no room for the
+  // last digits of a frame's time, and WebKit compares the exact time: the start of a buffered
+  // range can then lie a fraction of a microsecond behind its own first frame. remove() leaves that
+  // frame in the buffer, and a player that jumps back in front of it may load no video any more.
+  function removeFromStart() {
+    var proto = window.SourceBuffer && window.SourceBuffer.prototype, remove = proto && proto.remove;
+    if (!remove) return;
+    proto.remove = function (start, end) {
+      return remove.call(this, start > 1e-6 ? start - 1e-6 : start, end);
+    };
+  }
+  removeFromStart();
+
   // Seconds that dash.js has to stay behind the live point, or NaN for its own default. A live
   // manifest that lists its segments one by one gets old until dash.js loads it again after
   // minimumUpdatePeriod. A player that is closer to the live point than that reaches the end
