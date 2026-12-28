@@ -14,6 +14,8 @@
  */
 #pragma once
 
+#include <stddef.h>
+
 #include "cJSON.h"
 
 typedef struct {
@@ -22,9 +24,18 @@ typedef struct {
     int (*dvb_ids)(int *onid, int *tsid, int *sid); /* DVB IDs of the live stream, 1 = known */
     /* TV picture behind the app on/off: the page stops it (video/broadcast
      * stop(), setChannel(null), start of a broadcast-independent app via http)
-     * or brings it back (bindToCurrentChannel(), setChannel(channel)); on
-     * close it is on again (closed) */
-    void (*broadcast)(int on);
+     * or brings it back (bindToCurrentChannel(), setChannel(channel)); returned = it
+     * no longer controls the picture (release(), a new page), which then comes back
+     * unless the page plays a video first; on close it is on again (closed) */
+    void (*broadcast)(int on, int returned);
+    int (*broadcast_shown)(void); /* 1 = the TV picture is on the screen */
+    void (*step)(int dir);        /* nextChannel()/prevChannel(): change the channel */
+    int (*radio)(void);           /* 1 = the channel is a radio channel */
+    /* Known events of the channel from now on (video/broadcast programmes, the metadata
+     * search): JSON array (malloc) or NULL; fields name, text, long, start, duration, age */
+    char *(*programmes)(void);
+    /* country the TV is set to (ISO 3166-1 alpha-3), "" = not known */
+    void (*country)(char *out, size_t n);
     /* Components of the live stream for video/broadcast getComponents()
      * (OIPF AVComponent): JSON array (malloc) or NULL; fields kind (0 video,
      * 1 audio, 2 subtitles), index, tag (component_tag), enc, lang, ad, hi, ch,

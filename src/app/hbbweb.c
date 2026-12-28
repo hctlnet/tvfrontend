@@ -54,6 +54,14 @@ static struct {
     int ait_tries;
     uint32_t ait_retry_at; /* AIT not yet in the subscription - ask again */
     int keyset, keyset_set, hidden;
+    int keyset_kept;  /* keyset of the page before (same app), -1 = none */
+    int activated;    /* the app may use digits and player keys (TS 102 796 10.2.2.1) */
+    int independent;  /* broadcast-independent app (6.2.2.6): no access to the channel */
+    int by_url;       /* ... started by its web address, not by the AIT */
+    int bc_wait;      /* the page waits for the TV picture (polyfill.js __tvfBC) */
+    char *components, *programmes; /* as the page knows them (JSON text) */
+    uint32_t lists_at;             /* time of the next comparison */
+    int bc_held;      /* preloaded: the page has stopped the TV picture, applies once it is shown */
     int pointer;      /* page is operated by pointer (keyset.supportsPointer) */
     double ptr_x, ptr_y; /* last pointer position in the page, < 0 unknown */
     uint32_t shown_at, launch_at;
@@ -280,8 +288,21 @@ static const char *iso639_2(const char *lang) {
     return "eng";
 }
 
+/* JSON text of one of the lists that TVF keeps up to date in the page, NULL = none */
+static cJSON *list_json(char *(*get)(void), char **last) {
+    char *s = get ? get() : NULL;
+    cJSON *a = s ? cJSON_Parse(s) : NULL;
+    free(*last);
+    *last = s;
+    if (cJSON_IsArray(a)) return a;
+    cJSON_Delete(a);
+    return NULL;
+}
+
 static char *user_script(void) {
     cJSON *fwd = cJSON_CreateObject();
+    cJSON_AddBoolToObject(fwd, "activated", S.activated);
+    cJSON_AddBoolToObject(fwd, "independent", S.independent);
     /* dash.js for the replacement's A/V objects: served by the relay
      * (main.c registers it there), otherwise the configured address */
     char dash[sizeof(cfg.dash)];
@@ -305,9 +326,11 @@ static char *user_script(void) {
     /* preferred UI/audio/subtitle language of the OIPF configuration object
      * (ISO 639-2) follows TVF's UI language */
     cJSON_AddStringToObject(fwd, "lang", iso639_2(i18n_lang()));
+    cJSON_AddStringToObject(fwd, "lang47", i18n_lang());
     cJSON *ch = cJSON_AddObjectToObject(fwd, "channel");
     cJSON_AddStringToObject(ch, "name", S.name);
     cJSON_AddNumberToObject(ch, "number", S.channel);
+    if (act.radio && act.radio()) cJSON_AddTrueToObject(ch, "radio");
     int onid, tsid, sid;
     if (act.dvb_ids && act.dvb_ids(&onid, &tsid, &sid)) {
         /* broadcaster apps pick their content by these (ARD Startleiste) */
@@ -317,15 +340,15 @@ static char *user_script(void) {
         mt_log("[hbbweb] channel %d: onid %d tsid %d sid %d", S.channel, onid, tsid, sid);
     }
     /* audio/subtitle components with component tag (getComponents) */
-    char *cj = act.components ? act.components() : NULL;
-    cJSON *comps = cj ? cJSON_Parse(cj) : NULL;
-    free(cj);
-    if (cJSON_IsArray(comps)) {
+    cJSON *comps = list_json(act.components, &S.components), *progs = list_json(act.programmes, &S.programmes);
+    if (comps) {
         mt_log("[hbbweb] channel %d: %d component(s)", S.channel, cJSON_GetArraySize(comps));
         cJSON_AddItemToObject(ch, "components", comps);
-    } else {
-        cJSON_Delete(comps);
     }
+    if (progs) cJSON_AddItemToObject(ch, "programmes", progs);
+    char country[8] = "";
+    if (act.country) act.country(country, sizeof(country));
+    if (country[0]) cJSON_AddStringToObject(fwd, "country", country);
     cJSON *ait = cJSON_AddArrayToObject(ch, "ait");
     const cJSON *a;
     cJSON_ArrayForEach(a, S.ait) {
@@ -356,21 +379,53 @@ static char *user_script(void) {
     return s;
 }
 
-static void load_app(const char *url) {
+/* the user script applies to the pages that load from now on */
+static void set_user_script(void) {
+    char *us = user_script();
+    webr_clear_user_scripts();
+    if (us) webr_user_script(us);
+    free(us);
+}
+
+/* the app has got a key or was not started by the terminal itself */
+static void activate(void) {
+    if (S.activated) return;
+    S.activated = 1;
+    set_user_script();
+}
+
+static void set_independent(int on) {
+    if (S.independent == on) return;
+    S.independent = on;
+    if (!on) S.by_url = 0;
+    mt_log("[hbbweb] the app is broadcast-%s now", on ? "independent" : "related");
+    set_user_script();
+}
+
+/* Keys until the page sets its keyset: those of the page before it. Otherwise a
+ * broadcast-independent app gets all but OTHER (OIPF DAE 7.2.5). For an app of the channel the DAE
+ * says none, but there are apps that wait for keys and never ask for any, and TS 102 796 10.2.2.1
+ * allows more keys than the app has asked for: all of them once the user has opened it, and only
+ * Red while it is there by itself (otherwise it would take digits, OK and arrows from TVF) */
+static int keyset_default(void) {
+    if (S.keyset_kept >= 0) return S.keyset_kept;
+    if (S.independent) return 0x3FF;
+    return S.autostart ? 0x1 : 0x7FF;
+}
+
+static void load_app(const char *url, int activated) {
     entry(url, S.url, sizeof(S.url));
-    /* until the page sets its keyset: all keys - when started by itself only
-     * Red (like the red-button apps), otherwise a page without keyset would get
-     * digits, OK and arrows from TVF */
-    S.keyset = S.autostart ? 0x1 : 0x7FF;
+    S.activated = activated;
+    S.independent = S.by_url = 0;
+    S.bc_wait = S.bc_held = 0;
+    S.keyset_kept = -1;
+    S.keyset = keyset_default();
     S.keyset_set = 0;
     S.hidden = 0;
     S.pointer = 0;
     S.ptr_x = S.ptr_y = -1;
     S.shown_at = 0;
-    char *us = user_script();
-    webr_clear_user_scripts();
-    if (us) webr_user_script(us);
-    free(us);
+    set_user_script();
     /* Egress: the relay decides per host (egress.c: the channel's tvh tag,
      * then the setting - rules, direct or the fixed proxy); the fixed
      * proxy directly only without the relay */
@@ -411,7 +466,7 @@ static void try_start(void) {
         snprintf(msg, sizeof(msg), "HbbTV: %s", S.app_name);
         osd_message(msg, 2500, 0);
     }
-    load_app(jstr(app, "url"));
+    load_app(jstr(app, "url"), (int) jnum(app, "control", 0) != 1);
 }
 
 static void on_ait(void *user, int status, const char *body, size_t len) {
@@ -454,6 +509,8 @@ static void reveal(void) {
     snprintf(msg, sizeof(msg), "HbbTV: %s", S.app_name);
     osd_message(msg, 2500, 0);
     on_frame();
+    if (S.bc_held && act.broadcast) act.broadcast(0, 0);
+    S.bc_held = 0;
     S.red_since = S.red_at = 0;
     if (S.keyset_set && (S.keyset & 0x1) && no_replay(S.url)) {
         S.pending_red = 0; /* opens with its interface: showing it is enough */
@@ -552,7 +609,9 @@ int hbbweb_key(int key) {
     if (vk && wants(vk)) {
         S.pending_red = 0; /* user interaction has begun */
         S.autostart = 0;   /* from now on as if opened with Red */
+        if (!S.keyset_set) S.keyset = keyset_default();
         S.red_replayed_at = 0; /* (what ends now, the user ended) */
+        activate();
         webr_key(vk);
         return 1;
     }
@@ -600,6 +659,7 @@ int hbbweb_wheel(int dir) {
     if (S.autostart && !wants(vk)) return 0; /* started by itself, without arrows: wheel zaps */
     if (wants(vk)) {
         S.pending_red = S.autostart = 0;
+        activate();
         webr_key(vk);
     }
     return 1;
@@ -630,7 +690,7 @@ static int red_undo(const char *what) {
     snprintf(url, sizeof(url), "%s", S.url);
     S.pending_red = 0;
     S.red_at = 0;
-    load_app(url);
+    load_app(url, 1);
     return 1;
 }
 
@@ -641,6 +701,7 @@ static void red_send(const char *why) {
     S.red_replayed_at = SDL_GetTicks();
     if (!S.red_replayed_at) S.red_replayed_at = 1;
     mt_log("[hbbweb] red %s", why);
+    activate();
     webr_key(403);
 }
 
@@ -694,7 +755,7 @@ static void launch_dvb(const char *url) {
         snprintf(target, sizeof(target), "%s%s", base, rest);
     }
     mt_log("[hbbweb] %s -> %s", url, target);
-    load_app(target);
+    load_app(target, 1);
 }
 
 /* Position of a page element (1280x720 view) -> video window 1920x1080 */
@@ -834,12 +895,33 @@ static void on_drm(const cJSON *m) {
     }
 }
 
+/* video/broadcast of the page: the TV picture on or off */
+static void on_broadcast(const cJSON *m) {
+    int on = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "on"));
+    const char *why = jstr(m, "why") ? jstr(m, "why") : "-";
+    int returned = !strcmp(why, "release") || !strcmp(why, "new page"), tuned = !strcmp(why, "setChannel");
+    mt_log("[hbbweb] page %s the TV picture (%s)%s", returned ? "returns" : on ? "shows" : "stops", why,
+           S.bg ? " - preloaded" : "");
+    /* a broadcast-independent app that has not come from the AIT ends when it
+     * selects a channel (TS 102 796 6.2.2.6) */
+    if (tuned && S.by_url && !S.bg) {
+        hbbweb_close("app selects the channel");
+        return;
+    }
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "independent"))) set_independent(1);
+    else if (tuned) set_independent(0);
+    else if (S.independent) return; /* the script of the page did not know yet */
+    if (S.bg) S.bc_held = !on;
+    else if (act.broadcast) act.broadcast(on, returned);
+    S.bc_wait = on && !returned;
+}
+
 static void on_msg(const cJSON *m) {
     const char *type = jstr(m, "type");
     if (!type || !S.visible) return;
     /* preloaded: picture and media stay with the TV until Red shows the app */
     if (S.bg && (!strcmp(type, "tvf-media") || !strcmp(type, "tvf-drm") || !strcmp(type, "hbbtv-launch") ||
-                 !strcmp(type, "hbbtv-broadcast") || !strcmp(type, "hbbtv-video") ||
+                 !strcmp(type, "hbbtv-step") || !strcmp(type, "hbbtv-video") ||
                  !strcmp(type, "hbbtv-component")))
         return;
     if (!strcmp(type, "tvf-media")) {
@@ -861,12 +943,18 @@ static void on_msg(const cJSON *m) {
             /* app via URL = broadcast-independent (TS 102 796 6.2.2.6): the
              * device no longer shows a TV picture (e.g. a catch-up service from the Startleiste) */
             mt_log("[hbbweb] broadcast-independent app - no TV picture");
-            if (act.broadcast) act.broadcast(0);
+            S.keyset_kept = -1;
+            S.activated = 1;
+            set_independent(1);
+            S.by_url = 1;
+            if (act.broadcast) act.broadcast(0, 0);
         }
     } else if (!strcmp(type, "hbbtv-broadcast")) {
-        int on = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "on"));
-        mt_log("[hbbweb] page %s the TV picture (%s)", on ? "shows" : "stops", jstr(m, "why") ? jstr(m, "why") : "-");
-        if (act.broadcast) act.broadcast(on);
+        on_broadcast(m);
+    } else if (!strcmp(type, "hbbtv-step")) {
+        int dir = (int) jnum(m, "dir", 0);
+        mt_log("[hbbweb] page changes the channel (%+d)", dir);
+        if (dir && act.step) act.step(dir);
     } else if (!strcmp(type, "hbbtv-component")) {
         int kind = (int) jnum(m, "kind", -1), index = (int) jnum(m, "index", -1);
         int on = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "on"));
@@ -912,7 +1000,7 @@ static void on_msg(const cJSON *m) {
     } else if (!strcmp(type, "hbbtv-loaded")) {
         const cJSON *ks = cJSON_GetObjectItemCaseSensitive(m, "keyset");
         S.keyset_set = cJSON_IsNumber(ks);
-        S.keyset = S.keyset_set ? (int) ks->valuedouble : S.autostart ? 0x1 : 0x7FF;
+        S.keyset = S.keyset_set ? (int) ks->valuedouble : keyset_default();
         S.pointer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "pointer"));
         mt_log("[hbbweb] page with OIPF replacement %s, keyset %s0x%X", jstr(m, "url") ? jstr(m, "url") : "",
                S.keyset_set ? "" : "(default) ", S.keyset);
@@ -921,6 +1009,7 @@ static void on_msg(const cJSON *m) {
         S.pointer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "on"));
         mt_log("[hbbweb] pointer control %s", S.pointer ? "on" : "off");
     } else if (!strcmp(type, "hbbtv-unload")) {
+        if (S.keyset_set) S.keyset_kept = S.keyset;
         S.keyset_set = 0;
         S.keyset = 0;
         S.pointer = 0;
@@ -1058,9 +1147,42 @@ static void stream_events(void) {
     }
 }
 
+/* the page gets the components and the events of the channel again when they have changed */
+static void update_list(char *(*get)(void), char **last, const char *fn) {
+    char *s = get ? get() : NULL;
+    if (!s || (*last && !strcmp(s, *last))) {
+        free(s);
+        return;
+    }
+    size_t n = strlen(s) + 2 * strlen(fn) + 16;
+    char *js = malloc(n);
+    if (js) {
+        snprintf(js, n, "window.%s&&%s(%s)", fn, fn, s);
+        webr_eval(js);
+    }
+    free(js);
+    free(*last);
+    *last = s;
+}
+
+#define LISTS_MS 2000
+
+static void update_lists(void) {
+    uint32_t now = SDL_GetTicks();
+    if (!S.visible || S.independent || (int32_t) (now - S.lists_at) < 0) return;
+    S.lists_at = now + LISTS_MS;
+    update_list(act.components, &S.components, "__tvfComponents");
+    update_list(act.programmes, &S.programmes, "__tvfProgrammes");
+}
+
 void hbbweb_poll(void) {
     webr_poll();
     stream_events();
+    update_lists();
+    if (S.bc_wait && S.visible && (S.bg || !act.broadcast_shown || act.broadcast_shown())) {
+        S.bc_wait = 0;
+        webr_eval("window.__tvfBC&&__tvfBC()");
+    }
     if (S.waiting && S.ait_retry_at && (int32_t) (SDL_GetTicks() - S.ait_retry_at) >= 0) {
         S.ait_retry_at = 0;
         S.ait_tries++;
