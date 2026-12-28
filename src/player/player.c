@@ -102,6 +102,7 @@ struct player {
     int lowdelay;        /* -1 = omit */
     int audiosync;       /* -1 = omit */
     int pad;             /* esInfo.pauseAtDecodeTime */
+    int volume;          /* under lock: player_set_volume(), 100 = as it is */
     int margin_ms;       /* PTS base: the first keyframe sits at margin */
     int ptd0;            /* ptsToDecode 0 instead of margin */
     int vmax, vmin, amax, amin, prebuf;
@@ -446,6 +447,13 @@ static void ensure_playing(player *b, int gen) {
         b->play_issued = 1;
         pthread_mutex_unlock(&b->lock);
     }
+}
+
+static void apply_volume(player *b, int gen, int percent) {
+    smp_api *api = api_get(b, 0, gen);
+    if (!api) return;
+    smp_api_set_volume(api, percent);
+    api_put(b, api);
 }
 
 static int feed(player *b, const uint8_t *data, size_t len, int64_t pts_ns, int es) {
@@ -2043,11 +2051,13 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
             api_put(b, api);
         }
         pthread_mutex_lock(&b->lock);
+        int volume = b->volume;
         if (ctx->gen == b->gen) {
             b->load_completed = 1;
             b->play_issued = 0; /* an earlier Play() can only have been queued */
         }
         pthread_mutex_unlock(&b->lock);
+        if (volume != 100) apply_volume(b, ctx->gen, volume);
         ensure_playing(b, ctx->gen);
         return;
     case SMP_EV_PLAYING:
@@ -2163,6 +2173,7 @@ player *player_create(const char *p) {
     b->lowdelay = jint(p, "lowdelay", -1);
     b->audiosync = jint(p, "audiosync", -1);
     b->pad = jint(p, "pad", 1);
+    b->volume = 100;
     b->margin_ms = jint(p, "margin", 1000);
     b->ptd0 = jint(p, "ptd0", 0);
     b->vmax = jint(p, "vmax", 8 * 1024 * 1024);
@@ -2215,6 +2226,14 @@ int player_use_acb(player *b) {
         mt_log("[player] webOS 4 (ACB): MP2 decoded by TVF (pcm)");
     }
     return ok;
+}
+
+void player_set_volume(player *b, int percent) {
+    pthread_mutex_lock(&b->lock);
+    int changed = b->volume != percent, now = b->load_completed;
+    b->volume = percent;
+    pthread_mutex_unlock(&b->lock);
+    if (changed && now) apply_volume(b, -1, percent); /* otherwise with LOADCOMPLETED */
 }
 
 void player_set_video_rect(player *b, int x, int y, int w, int h) {

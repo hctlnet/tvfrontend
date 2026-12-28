@@ -278,6 +278,10 @@ within a DASH stream (dash.js draws them), both as components of type 2. A `<tra
 such a document, too (`res/hbbtv/ttml.js`). WebKit's own DASH player, which plays a manifest given to
 `<video src>`, shows none. Nothing is selected by itself.
 
+Volume: `setVolume()` of an A/V object and `volume`/`muted` of a media element apply to the sound of the page.
+`setVolume()` of the broadcast object lowers the sound of the TV picture, on the decibel scale of
+10.2.12. Neither touches the volume of the TV itself, and the sound of the TV picture is back to full as soon as
+the page releases it, changes or closes.
 
 The page also gets the running and the following programme with their parental rating, the search in the
 known events of the channel (`oipfSearchManager`), and the country that is set on the TV.
@@ -285,7 +289,6 @@ known events of the channel (`oipfSearchManager`), and the country that is set o
 The OIPF replacement differs from the standards in these points:
 * `getSIDescriptors()` returns null, and `programmeID` is undefined, because HTSP does not carry them.
 * `setChannel()` to a DVB triplet only finds the current channel. For all others it reports error 5.
-* The volume of the TV picture cannot be changed, and `setVolume()` of the broadcast object returns false.
 * The video codec of a component is named as tvheadend names it, and `encrypted` is always false.
 * `bindToCurrentChannel()` while a video of the page is still playing stays in "connecting"; it does
   not report an error.

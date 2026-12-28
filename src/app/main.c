@@ -1819,6 +1819,7 @@ static char *hbb_programmes(void) {
 static int hbb_radio(void) { return tvsrc_channel_radio(app.channel); }
 
 static void hbb_video(int x, int y, int w, int h) { player_set_video_rect(app.pl, x, y, w, h); }
+static void hbb_volume(int percent) { player_set_volume(app.pl, percent); }
 
 static int hbb_dvb_ids(int *onid, int *tsid, int *sid) { return player_dvb_ids(app.pl, onid, tsid, sid); }
 
@@ -3404,7 +3405,7 @@ int main(int argc, char *argv[]) {
         hc.player = hbb_player();
         static const hbbweb_actions hwa = {hbb_service,   tshift_active, tvf_overlay, hbb_video, hbb_closed,    hbb_dvb_ids,
                                            hbb_broadcast, hbb_broadcast_shown, hbb_step, hbb_radio,
-                                           hbb_programmes, tv_country, hbb_components, hbb_component, tv_inches};
+                                           hbb_programmes, tv_country, hbb_components, hbb_component, hbb_volume, tv_inches};
         hbbweb_init(&hc, &hwa, fetch_wake);
         static const hbbmedia_actions hma = {lg_live, hbbweb_media_update, hbb_window};
         hbbmedia_init(&hma, fetch_wake);
