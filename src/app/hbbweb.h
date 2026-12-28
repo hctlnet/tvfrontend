@@ -92,6 +92,10 @@ void hbbweb_autostart(int channel, const char *name, const char *rewrites);
 /* does the visible app take this key (app_key, according to the keyset)? */
 int hbbweb_takes(int key);
 
+/* opened and in front, and its keyset leaves Red out: there are apps that already show
+ * what Red opens but do not take it before the viewer has answered their cookie question */
+int hbbweb_refuses_red(void);
+
 /* opened (also while the app is still loading) */
 int hbbweb_active(void);
 
