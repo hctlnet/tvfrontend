@@ -3,7 +3,7 @@
  * relaytest - who gets what from the relay (src/net/relay.c), on the PC.
  * The HTTP client is replaced, nothing goes to the network.
  *
- *   cc -O2 -Wall -Wextra -Isrc/net -Isrc/core tools/relaytest.c src/net/relay.c -lcrypto -lpthread -o relaytest && ./relaytest
+ *   cc -O2 -Wall -Wextra -Isrc/net -Isrc/core tools/relaytest.c src/net/relay.c src/net/mpdtime.c -lcrypto -lpthread -o relaytest && ./relaytest
  */
 #include "http.h"
 #include "log.h"
@@ -63,6 +63,7 @@ ssize_t http_read(http_conn *c, void *buf, size_t len) {
     return (ssize_t) l;
 }
 void http_close(http_conn *c) { (void) c; }
+void http_join_url(const char *base, const char *ref, char *out, size_t n) { snprintf(out, n, "%s%s", base, ref); }
 
 static int tcp(int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
