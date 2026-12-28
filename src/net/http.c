@@ -670,6 +670,7 @@ int http_open_ex(const char *url, const char *user, const char *pass, long long 
     }
     if (out->status == 401 && u.user[0]) {
         conn_drop(hook, out);
+        out->status = 0; /* (without an answer to the second request the 401 is not the result) */
         char auth[2048];
         if (strncasecmp(www, "Digest", 6) == 0) {
             build_digest(www, &u, auth, sizeof(auth));
