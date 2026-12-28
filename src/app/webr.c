@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +24,8 @@
 #include <unistd.h>
 
 extern char **environ;
+
+#define STOP_MS 5000 /* until a helper that was told to stop is ended */
 
 /* Helper message; fd = memfd sent along (ready/buffers), otherwise -1 */
 typedef struct wmsg {
@@ -42,6 +45,8 @@ static pid_t g_pid;
 static int g_alive;     /* reader thread running (socket open) */
 static int g_ready;
 static int g_stopping;  /* told to stop (webr_stop), not gone yet */
+static uint32_t g_stop_at;
+static pid_t g_old;     /* the one before, not reaped yet */
 /* a start that came meanwhile: carried out as soon as the old helper is gone */
 static struct {
     int wanted, w, h;
@@ -288,6 +293,9 @@ int webr_start(const char *bundle, const char *data_dir, int w, int h) {
         if (ep[0] >= 0) close(ep[0]);
         return -1;
     }
+    /* a helper that does not read must not block the main thread for good */
+    struct timeval limit = {2, 0};
+    setsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
     g_sock = sv[0];
     g_ready = 0;
     g_alive = 1;
@@ -316,7 +324,14 @@ static void send_line(const char *json) {
     while (off < n + 1) {
         ssize_t w = send(g_sock, b + off, n + 1 - off, MSG_NOSIGNAL);
         if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) break;
+        if (w <= 0) {
+            if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { /* half a line has gone: it is of no use any more */
+                mt_log("[web] helper does not read, ending it");
+                g_alive = 0;
+                kill(g_pid, SIGKILL);
+            }
+            break;
+        }
         off += (size_t) w;
     }
     free(b);
@@ -383,6 +398,7 @@ void webr_visible(int on) { send_line(on ? "{\"cmd\":\"visible\",\"on\":true}" :
 void webr_stop(void) {
     if (g_sock < 0 || g_stopping) return;
     g_stopping = 1;
+    g_stop_at = SDL_GetTicks();
     send_line("{\"cmd\":\"close\"}");
     shutdown(g_sock, SHUT_WR);
 }
@@ -523,16 +539,18 @@ void webr_poll(void) {
                     close(g_sock);
                     g_sock = -1;
                     g_ready = 0;
+                    int told = g_stopping;
                     g_stopping = 0;
                     g_have_frame = 0;
                     unmap();
-                    int st = 0;
-                    pid_t p = waitpid(g_pid, &st, WNOHANG);
+                    pid_t p = waitpid(g_pid, NULL, WNOHANG);
                     mt_log("[web] helper exited%s", p == g_pid ? "" : " (process still running)");
+                    g_old = p == g_pid ? 0 : g_pid;
+                    g_pid = 0;
                     int again = g_next.wanted;
                     g_next.wanted = 0;
                     if (again) again = webr_start(g_next.bundle, g_next.data_dir, g_next.w, g_next.h) == 0;
-                    if (!again && act.event) act.event(j);
+                    if (!again && !told && act.event) act.event(j);
                 }
             } else if (act.event) {
                 act.event(j);
@@ -542,6 +560,10 @@ void webr_poll(void) {
         if (m->fd >= 0) close(m->fd);
         free(m);
     }
-    /* reap leftover children (after close/crash) */
-    if (g_sock < 0 && g_pid > 0 && waitpid(g_pid, NULL, WNOHANG) == g_pid) g_pid = 0;
+    if (g_stopping && SDL_GetTicks() - g_stop_at > STOP_MS) {
+        mt_log("[web] helper does not end, ending it");
+        g_stop_at = SDL_GetTicks();
+        kill(g_pid, SIGKILL);
+    }
+    if (g_old > 0 && waitpid(g_old, NULL, WNOHANG) == g_old) g_old = 0;
 }
