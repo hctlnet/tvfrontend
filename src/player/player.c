@@ -1009,6 +1009,11 @@ static void rejoin_pes(player *b, int video, const uint8_t *data, size_t len, in
            (unsigned long long) (b->a_fed - a0), (unsigned long long) (b->a_drop_early - ad0));
 }
 
+/* A pipeline that is loaded without sound stays silent. With some servers the first sound arrives a second
+ * after the key frame, so wait this long for its header - unless so much video has come already (a recording)
+ * that the queue would soon drop the key frame */
+#define AINFO_WAIT_MS 2000
+#define AINFO_WAIT_BYTES (16u << 20)
 static void on_pes(void *user, int pid, const uint8_t *data, size_t len, int64_t pts, int64_t dts, int rai,
                    int cc_err) {
     (void) dts;
@@ -1075,8 +1080,9 @@ static void on_pes(void *user, int pid, const uint8_t *data, size_t len, int64_t
 
     if (b->state == ST_WAIT_AINFO) {
         int64_t waited = mt_now_ns() - b->t_key;
-        if (b->apid < 0 || b->have_ainfo || waited > 400 * NS_PER_MS) {
-            if (b->apid >= 0 && !b->have_ainfo) mt_log("[player] no audio header after 400 ms - loading without audio");
+        if (b->apid < 0 || b->have_ainfo || waited > AINFO_WAIT_MS * NS_PER_MS || b->qbytes > AINFO_WAIT_BYTES) {
+            if (b->apid >= 0 && !b->have_ainfo)
+                mt_log("[player] no audio header after %.0f ms - loading without audio", waited / 1e6);
             do_load(b);
         }
     }
