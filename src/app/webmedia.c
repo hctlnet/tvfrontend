@@ -147,6 +147,8 @@ typedef struct wm_session {
     cbctx *ctx;
     char window[128];
     int rect[4], rect_dirty;
+    char *video_info; /* VIDEO_INFO that webOS 4 has not been told yet, NULL = none */
+    int video_w, video_h;
     /* Feeder */
     pthread_t thread;
     int gen, loaded, play_issued, fed_any, eos_pushed, ended, loads;
@@ -681,11 +683,20 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
          * last live picture would apply - with a different size (arte 768x432 after
          * a 720p channel) the crop is wrong. Changes with the quality level */
         const char *w = str ? strstr(str, "\"width\"") : NULL, *h = str ? strstr(str, "\"height\"") : NULL;
-        if (w && h && W.act.source) {
-            const char *wc = strchr(w, ':'), *hc = strchr(h, ':');
-            int vw = wc ? atoi(wc + 1) : 0, vh = hc ? atoi(hc + 1) : 0;
-            if (vw > 0 && vh > 0) W.act.source(vw, vh);
-        }
+        const char *wc = w ? strchr(w, ':') : NULL, *hc = h ? strchr(h, ':') : NULL;
+        int vw = wc ? atoi(wc + 1) : 0, vh = hc ? atoi(hc + 1) : 0;
+        if (vw <= 0 || vh <= 0) return;
+        if (W.act.source) W.act.source(vw, vh);
+        /* webOS 4 keeps the video plane closed until it knows the picture: the main
+         * thread, which owns the pipeline, passes this on */
+        char *info = strdup(str);
+        pthread_mutex_lock(&s->lock);
+        free(s->video_info);
+        s->video_info = info;
+        s->video_w = vw;
+        s->video_h = vh;
+        pthread_mutex_unlock(&s->lock);
+        wake();
         return;
     }
     case SMP_EV_STR_AUDIO_INFO: /* the TV has recognized the sound */
@@ -1297,6 +1308,8 @@ static void release_api(wm_session *s) {
     }
     free(ctx);
     pthread_mutex_lock(&s->lock);
+    free(s->video_info); /* of the pipeline that is gone */
+    s->video_info = NULL;
     s->api = NULL;
     s->req_release = 0;
     pthread_cond_broadcast(&s->cond);
@@ -1320,13 +1333,18 @@ static void create_api(wm_session *s) {
     if (!api) mt_log("[webmedia] %s: no pipeline", s->key);
 }
 
-static void apply_rect(const int r[4]) {
-    if (W.view_w <= 0 || r[2] <= 0 || r[3] <= 0 || r[2] >= W.view_w * 0.95) {
-        W.act.video(0, 0, 0, 0);
-        return;
+static void apply_rect(smp_api *api, const int r[4]) {
+    int x = 0, y = 0, w = 0, h = 0; /* full screen */
+    if (W.view_w > 0 && r[2] > 0 && r[3] > 0 && r[2] < W.view_w * 0.95) {
+        double k = 1920.0 / W.view_w;
+        x = (int) (r[0] * k + 0.5);
+        y = (int) (r[1] * k + 0.5);
+        w = (int) (r[2] * k + 0.5);
+        h = (int) (r[3] * k + 0.5);
     }
-    double k = 1920.0 / W.view_w;
-    W.act.video((int) (r[0] * k + 0.5), (int) (r[1] * k + 0.5), (int) (r[2] * k + 0.5), (int) (r[3] * k + 0.5));
+    W.act.video(x, y, w, h);
+    /* webOS 4 has a window for each pipeline, and the live player only moves its own */
+    smp_api_set_rect(api, x, y, w, h);
 }
 
 static void free_stream(wm_stream *st) {
@@ -1356,6 +1374,7 @@ static void free_session(wm_session *s) {
         free_stream(z);
     }
     free(s->ctx);
+    free(s->video_info);
     pthread_mutex_destroy(&s->lock);
     pthread_cond_destroy(&s->cond);
     free(s);
@@ -1394,8 +1413,14 @@ void webmedia_poll(void) {
         int dirty = s->rect_dirty && s->api;
         int r[4] = {s->rect[0], s->rect[1], s->rect[2], s->rect[3]};
         if (dirty) s->rect_dirty = 0;
+        smp_api *api = s->api; /* only this thread replaces it */
+        char *info = api ? s->video_info : NULL;
+        int vw = s->video_w, vh = s->video_h;
+        if (info) s->video_info = NULL;
         pthread_mutex_unlock(&s->lock);
-        if (dirty) apply_rect(r);
+        if (dirty) apply_rect(api, r);
+        if (info) smp_api_video_info(api, info, vw, vh);
+        free(info);
     }
     /* no playback any more: live picture back after a short quiet period (ad ->
      * programme item without a live interlude) */
