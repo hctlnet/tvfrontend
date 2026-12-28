@@ -848,7 +848,7 @@ static void ta_volume_exit(void) {
  * default 1, and ui.saver_dark 1-15 min, default 5). The second before the
  * first leaves the first out. */
 static uint32_t saver_t1_ms, saver_t2_ms;
-static uint32_t saver_input_at;
+static uint32_t saver_input_at; /* the last input, or the last moment the picture was moving */
 static int saver_swallow_sc = -1; /* the key that woke: its repeats and release go too */
 static int saver_swallow_up;      /* the pointer press that woke: its release goes too */
 
@@ -964,13 +964,16 @@ static void saver_update(void) {
             saver_wake();
         }
     }
+    int still = screen_still();
+    /* The gap between a long film of an HbbTV page and the TV picture is not a long still picture. */
+    if (!still) saver_input_at = SDL_GetTicks();
     uint32_t idle = SDL_GetTicks() - saver_input_at;
     int stage = 0;
-    if (screen_still()) stage = saver_t2_ms && idle >= saver_t2_ms ? 2 : saver_t1_ms && idle >= saver_t1_ms ? 1 : 0;
+    if (still) stage = saver_t2_ms && idle >= saver_t2_ms ? 2 : saver_t1_ms && idle >= saver_t1_ms ? 1 : 0;
     if (stage != saver_stage()) {
         saver_set(stage);
         panel_set(stage != 2);
-        if (stage) mt_log("[app] screen protection stage %d (%u s without a key)", stage, idle / 1000);
+        if (stage) mt_log("[app] screen protection stage %d (still for %u s)", stage, idle / 1000);
     }
     saver_tick();
 }
