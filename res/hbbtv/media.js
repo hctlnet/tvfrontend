@@ -19,7 +19,10 @@
   'use strict';
   if (window.__tvfMedia) return;
   function post(m) { try { window.webkit.messageHandlers.tvf.postMessage(m); } catch (e) { /* no TVF */ } }
-  var M = window.__tvfMedia = { seq: 0, els: {}, active: 0 };
+  // els has no prototype: pages add functions to Object.prototype, and the MutationObserver below
+  // would take them for elements. Its error, written into the page by the page's own error handler,
+  // would call the observer again, without end.
+  var M = window.__tvfMedia = { seq: 0, els: Object.create(null), active: 0 };
   var SEL = !!(window.__HBBTV_FWD && window.__HBBTV_FWD.selective);
   var NM = window.HTMLMediaElement && window.HTMLMediaElement.prototype; /* WebKit's own (selective mode) */
   var EP = Element.prototype;
