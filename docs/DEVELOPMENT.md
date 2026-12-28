@@ -428,6 +428,8 @@ red forgets the best values.
   server ends the live view 15 s after the last request for it. The C/N comes from a
   second tuner; while none is free, the page asks for one again every 5 s, because tvheadend
   keeps the transponders of its last viewer tuned for half a minute.
+  Through Unicable a tuner only gets a user band: the server names the widest window in
+  `span_max`, and the page offers no wider one. A server without this value has no limit.
 - `src/ui/dish.c`: the positioner, read only (`GET /api/status`, `GET /api/satellites`). While
   the dish turns, a small picture of it lies above the live picture that waits for it, and
   above a scan.

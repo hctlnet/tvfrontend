@@ -8,6 +8,7 @@
 # Variants, by the environment: FAKE_PLAIN=1 a tvheadend without blind scan,
 # alignment and ways; FAKE_USER=1 one that refuses every call of the API;
 # FAKE_LOGIN=user:password asks for a login (digest); FAKE_BUSY=0 nobody receives;
+# FAKE_UNICABLE=1 the live view only gets a user band of Unicable, 45 MHz wide;
 # FAKE_HOLD=8 the second tuner of a live view becomes free after 8 seconds only;
 # FAKE_STUCK=1 some transponders wait for a scan that no tuner can do, the
 # others of the network "Vela 30W" as well when a scan of it is started.
@@ -20,6 +21,7 @@ REFUSE = os.environ.get('FAKE_USER') == '1'
 LOGIN = os.environ.get('FAKE_LOGIN', '')
 BUSY = os.environ.get('FAKE_BUSY', '1') == '1'
 HOLD = float(os.environ.get('FAKE_HOLD', '0'))
+SPAN_MAX = 45000 if os.environ.get('FAKE_UNICABLE') == '1' else 200000
 STUCK = os.environ.get('FAKE_STUCK') == '1'
 T0 = time.time()
 lock = threading.RLock()
@@ -335,7 +337,8 @@ def live_loop():
         cs = carriers(net, p)
         n = 400
         gain = 1.2 * math.sin(time.time() / 5)
-        fr = [int(c - s / 2 + s * i / (n - 1)) for i in range(n)]
+        w = min(s, SPAN_MAX)
+        fr = [int(c - w / 2 + w * i / (n - 1)) for i in range(n)]
         lv = [int((level_at(f, [(a, b, cn + gain) for a, b, cn in cs], -60) + rnd.uniform(-0.4, 0.4)) * 100) for f in fr]
         m = {'notificationClass': 'blindscan_live', 'uuid': net, 'run': live['run'], 'state': 'running', 'center': c, 'span': s, 'pol': p, 'ms': 210,
              'freq': fr, 'level': lv}
@@ -487,10 +490,10 @@ def api(path, a):
             live.update(run=live['run'] + 1, net=g('uuid'), lock=None, held=time.time() + HOLD)
         live.update(freq=int(g('freq')), span=int(g('span')), pol=g('pol'), until=time.time() + 15)
         if g('lock') and time.time() < live['held']:
-            return {'started': 1, 'run': live['run'], 'path': g('path') or 'rotor', 'lock_error': 'no second tuner on the RF input is free'}
+            return {'started': 1, 'run': live['run'], 'path': g('path') or 'rotor', 'span_max': SPAN_MAX, 'lock_error': 'no second tuner on the RF input is free'}
         if g('lock'):
             live['lock'] = (int(g('lock_freq')), int(g('lock_sr')), time.time()) if int(g('lock_freq', '0')) else None
-        return {'started': 1, 'run': live['run'], 'path': g('path') or 'rotor'}
+        return {'started': 1, 'run': live['run'], 'path': g('path') or 'rotor', 'span_max': SPAN_MAX}
     return 404
 
 
