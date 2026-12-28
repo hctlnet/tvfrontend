@@ -580,6 +580,62 @@
   }
   removeFromStart();
 
+  // MP4 does not allow a track to have the number 0. Some players that build their MP4 in the page
+  // use it all the same, and browsers play it. GStreamer finds no track with this number and drops
+  // the media data without an error. Such a track gets a free number here.
+  function numberTracks() {
+    var proto = window.SourceBuffer && window.SourceBuffer.prototype, append = proto && proto.appendBuffer;
+    if (!append) return;
+
+    // Collects where the complete MP4 boxes between start and end hold the number of a track.
+    function collect(view, start, end, init, media) {
+      for (var size, at; start + 8 <= end; start += size) {
+        size = view.getUint32(start);
+        if (size < 8 || start + size > end) return;
+        at = start + 8;
+        switch (view.getUint32(start + 4)) {
+        case 0x6D6F6F76: // moov
+        case 0x7472616B: // trak
+        case 0x6D766578: // mvex
+        case 0x6D6F6F66: // moof
+        case 0x74726166: // traf
+          collect(view, at, start + size, init, media);
+          break;
+        case 0x746B6864: // tkhd, version 1 has longer times in front of the number
+          init.push(at + (view.getUint8(at) === 1 ? 20 : 12));
+          break;
+        case 0x74726578: // trex
+          init.push(at + 4);
+          break;
+        case 0x74666864: // tfhd
+          media.push(at + 4);
+          break;
+        }
+      }
+    }
+
+    function renumber(buffer, data) {
+      var bytes = data.buffer ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+      var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), init = [], media = [];
+      function number(at) { return view.getUint32(at); }
+      function isZero(at) { return number(at) === 0; }
+      collect(view, 0, bytes.length, init, media);
+      if (init.length) buffer._tvfTrack = init.some(isZero) ? Math.max.apply(null, init.map(number)) + 1 : 0;
+      var zero = buffer._tvfTrack ? init.concat(media).filter(isZero) : [];
+      if (!zero.length) return data;
+      bytes = new Uint8Array(bytes); // the page keeps its own data as it is
+      view = new DataView(bytes.buffer);
+      zero.forEach(function (at) { view.setUint32(at, buffer._tvfTrack); });
+      return bytes;
+    }
+
+    proto.appendBuffer = function (data) {
+      try { data = renumber(this, data); } catch (e) { /* not MP4: the browser judges it */ }
+      return append.call(this, data);
+    };
+  }
+  numberTracks();
+
   // Seconds that dash.js has to stay behind the live point, or NaN for its own default. A live
   // manifest that lists its segments one by one gets old until dash.js loads it again after
   // minimumUpdatePeriod. A player that is closer to the live point than that reaches the end
