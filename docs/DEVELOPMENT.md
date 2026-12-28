@@ -273,6 +273,11 @@ not bound to its service; otherwise it ends, and the autostart app of the new ch
 of the AIT is judged by figure 14: an app that is no longer in it, or has the control code KILL, ends. In
 timeshift only apps run whose AIT allows it (`application_recording_descriptor`, 6.2.2.4).
 
+Subtitles: A/V objects take EBU-TT-D documents from their `<param>` elements (A.2.5.3) and the subtitles
+within a DASH stream (dash.js draws them), both as components of type 2. A `<track>` of an HTML5 video may be
+such a document, too (`res/hbbtv/ttml.js`). WebKit's own DASH player, which plays a manifest given to
+`<video src>`, shows none. Nothing is selected by itself.
+
 
 The page also gets the running and the following programme with their parental rating, the search in the
 known events of the channel (`oipfSearchManager`), and the country that is set on the TV.

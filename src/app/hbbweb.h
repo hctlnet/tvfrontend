@@ -66,6 +66,7 @@ typedef struct {
     char user_agent[256]; /* with "HbbTV/1.x" (broadcasters' device detection) */
     char media_js[600];   /* res/hbbtv/media.js: the page's <video> -> TVF (hbbmedia.c) */
     char drm_js[600];     /* res/hbbtv/drm.js: OIPF DRM agent -> LG's PlayReady (hbbdrm.c) */
+    char ttml_js[600];    /* res/hbbtv/ttml.js: subtitle documents (EBU-TT-D) */
     char media_sock[64];  /* media server for WebKit's player (webmedia.c); "" = it does not run */
     hbbweb_player player;
     int uhd;              /* UHD panel (HEVC up to 2160p): the capabilities name the HEVC

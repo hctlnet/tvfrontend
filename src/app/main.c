@@ -3375,6 +3375,7 @@ int main(int argc, char *argv[]) {
         mt_log("[hbbweb] User-Agent: %s%s", hc.user_agent, hc.uhd ? " (UHD panel: HEVC profiles)" : "");
         snprintf(hc.media_js, sizeof(hc.media_js), "%s/hbbtv/media.js", res);
         snprintf(hc.drm_js, sizeof(hc.drm_js), "%s/hbbtv/drm.js", res);
+        snprintf(hc.ttml_js, sizeof(hc.ttml_js), "%s/hbbtv/ttml.js", res);
         /* country egress (rules as in the HbbTV gateway, but in TVF): for all
          * requests from TVF, WebKit (proxy = relay) and - via the
          * relay - for the media server's videos */

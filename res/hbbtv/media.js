@@ -499,6 +499,7 @@
     if (!par) return;
     if (!box) {
       box = nCreate0.call(document, 'div');
+      box.__tvfLayer = true; // ttml.js: the subtitles come after it
       nSet.call(box, 'tvf-hole', '');
     }
     if (box.parentNode !== par || box.previousSibling !== el) par.insertBefore(box, el.nextSibling);
@@ -785,7 +786,8 @@
           getVersion: function () { return '4.7.4-tvf'; },
           getBitrateInfoListFor: function () { return []; }, getTracksFor: function () { return []; },
           getCurrentTrackFor: function () { return null; }, setCurrentTrack: function () {},
-          setTextTrack: function () {}, enableText: function () {}, getDashMetrics: function () { return null; },
+          setTextTrack: function () {}, enableText: function () {}, isTextEnabled: function () { return false; },
+          getCurrentTextTrackIndex: function () { return -1; }, attachTTMLRenderingDiv: function () {}, getDashMetrics: function () { return null; },
           getActiveStream: function () { return null; }, getSource: function () { return url; },
           setInitialMediaSettingsFor: function () {},
           // the page's DRM data: PlayReady license server -> TVF (override at the TV's DRM client)

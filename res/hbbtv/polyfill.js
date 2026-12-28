@@ -471,7 +471,7 @@
       // start: position (ms) that seek() has set while nothing was playing; queued: see avQueue()
       el.__av = { url: '', state: 0, speed: 0, error: undefined, video: null, dash: null,
                   loaded: false, loadId: 0, full: false, timer: null, start: null, queued: null,
-                  seen: false };
+                  seen: false, texts: [], ttml: null };
       avEls.push(el);
     }
     return el.__av;
@@ -554,6 +554,7 @@
     if (i >= 0) avEls.splice(i, 1);
     clearInterval(a.timer);
     a.timer = null;
+    if (a.ttml) a.ttml.remove();
     if (a.video && a.video.parentNode) a.video.parentNode.removeChild(a.video);
   }
 
@@ -593,6 +594,12 @@
     var z = '';
     try { z = getComputedStyle(el).zIndex; } catch (e) { z = ''; }
     s.zIndex = z && z !== 'auto' ? z : '';
+    if (a.ttml) { // the subtitles that dash.js draws lie on the picture
+      window.__tvfTtml.layer(v, a.ttml);
+      ['display', 'position', 'left', 'top', 'width', 'height', 'zIndex'].forEach(function (n) {
+        if (a.ttml.style[n] !== s[n]) a.ttml.style[n] = s[n];
+      });
+    }
   }
 
   function mediaError(v) {
@@ -680,6 +687,12 @@
     a.loaded = false;
     clearTimeout(a.lost);
     a.lost = 0;
+    a.texts = [];
+    if (a.video && window.__tvfTtml) window.__tvfTtml.hide(a.video);
+    if (a.ttml) {
+      a.ttml.remove();
+      a.ttml = null;
+    }
     if (a.dash) {
       try { a.dash.reset(); } catch (e) { /* ignore */ }
       a.dash = null;
@@ -795,16 +808,25 @@
           a.dash = window.__tvfDash.MediaPlayer().create();
           a.dash.on(events.ERROR, function (e) {
             if (id !== a.loadId) return;
-            var error = e.error || {}, code = error.code;
-            if (code === 17 || code === 27) lost(el);
+            var error = e.error || {}, code = error.code, about = error.data || {};
+            if (code === 33 || (about.request || about).mediaType === 'text') console.log('TVF: subtitles: ' + error.message);
+            else if (code === 17 || code === 27) lost(el);
             // the manifest is not valid (TS 102 796 9.4.3), or its formats are not supported
             else fail(el, code === 10 || code === 31 || code === 32 ? 4 : code === 34 || code === 35 ? 0 : 1);
           });
           a.dash.on(events.MANIFEST_LOADED, function (e) {
             if (id === a.loadId) a.dash.updateSettings({ streaming: { delay: { liveDelay: dashLiveDelay(e.data) } } });
           });
+          a.dash.on(events.TEXT_TRACKS_ADDED, function (e) {
+            if (id === a.loadId) a.texts = e.tracks || [];
+          });
+          a.dash.updateSettings({ streaming: { text: { defaultEnabled: false } } });
           a.dash.initialize(v, a.url, a.speed > 0, a.start === null ? NaN : a.start / 1000);
           a.start = null;
+          a.ttml = document.createElement('div');
+          a.ttml.style.cssText = 'all:initial';
+          a.dash.attachTTMLRenderingDiv(a.ttml);
+          place(el);
         } catch (e) {
           fail(el, 2);
         }
@@ -937,8 +959,27 @@
       }
       out.push(define(o, { __track: track, __active: active, __sub: '' }));
     }
-    function each(list, fn) { for (var i = 0; list && i < list.length; i++) fn(list[i]); }
+    function each(list, fn) { for (var i = 0; list && i < list.length; i++) fn(list[i], i); }
     if (!v || !a.loaded) return out;
+    // subtitles of their own, TTML documents (TS 102 796 A.2.5.3)
+    function documents() {
+      each(el.getElementsByTagName('param'), function (p) {
+        var kind = (p.getAttribute('name') || '').trim().toLowerCase(), m = / *(srclang|src|label) *: */g, at, key = null, from, t = {};
+        if (kind !== 'subtitles' && kind !== 'captions') return;
+        var value = p.getAttribute('value') || '';
+        while ((at = m.exec(value)) || key) {
+          if (key) t[key] = value.slice(from, at ? at.index : undefined).trim();
+          key = at && at[1];
+          from = m.lastIndex;
+          if (!at) break;
+        }
+        if (!t.src) return;
+        // percent encoded as a whole, "http%3A%2F%2F...", which not every page does
+        try { t.src = absolute(t.src.indexOf('://') < 0 ? decodeURIComponent(t.src) : t.src); } catch (e) { return; }
+        add(2, { kind: kind, label: t.label, src: t.src }, window.__tvfTtml.url(v) === t.src, t.srclang);
+        out[out.length - 1].encoding = 'application/ttml+xml';
+      });
+    }
     if (a.dash) {
       try {
         ['video', 'audio'].forEach(function (kind, type) {
@@ -948,7 +989,14 @@
             add(type, t, !!now && now.index === t.index && now.id === t.id, t.lang, /descri|"1"/.test(roles), undefined);
           });
         });
+        each(a.texts, function (t, i) {
+          var roles = JSON.stringify([t.roles, t.accessibility]);
+          add(2, { kind: /caption|"2"/.test(roles) ? 'captions' : 'subtitles', label: t.labels && t.labels[0] && t.labels[0].text, index: i },
+              a.dash.isTextEnabled() && a.dash.getCurrentTextTrackIndex() === i, t.lang);
+          if (/stpp|ttml/.test(t.codec + t.mimeType)) out[out.length - 1].encoding = 'application/ttml+xml';
+        });
       } catch (e) { /* not ready yet */ }
+      documents();
       return out;
     }
     each(v.videoTracks, function (t) { add(0, t, t.selected); });
@@ -956,23 +1004,39 @@
     each(v.textTracks, function (t) {
       if (t.kind === 'subtitles' || t.kind === 'captions') add(2, t, t.mode === 'showing', t.language);
     });
+    documents();
     return out;
   }
   function avSelect(el, c, on) {
     var all = avComponents(el), t;
-    if (c !== null && typeof c === 'object') t = all.filter(function (x) { return x.__track === c.__track; })[0];
+    // the tracks of dash.js and the documents have an object made for this list
+    function same(x, y) {
+      return x === y || (!!x && !!y && x.kind !== undefined && (x.src || y.src ? x.src === y.src : x.index !== undefined && x.index === y.index));
+    }
+    if (c !== null && typeof c === 'object')
+      t = all.filter(function (x) { return x.type === c.type && same(x.__track, c.__track); })[0];
     else {
       all = all.filter(function (x) { return x.type === Number(c); });
       t = all.filter(function (x) { return x.__active; })[0] || (on ? all[0] : undefined);
     }
     if (!t || t.__active === !!on || (t.type !== 2 && !on)) return;
-    if (el.__av.dash) el.__av.dash.setCurrentTrack(t.__track);
+    var a = el.__av, dash = a.dash;
+    if (t.type === 2 && (t.__track.src || !on || window.__tvfTtml.url(a.video))) window.__tvfTtml.hide(a.video);
+    if (t.type === 2 && t.__track.src && on) {
+      if (dash) dash.setTextTrack(-1);
+      all.forEach(function (x) { if (x.type === 2 && 'mode' in x.__track) x.__track.mode = 'disabled'; });
+      window.__tvfTtml.show(a.video, t.__track.src);
+    } else if (t.type === 2 && dash) {
+      if (on) dash.enableText(true);
+      dash.setTextTrack(on && !t.__track.src ? t.__track.index : -1);
+    } else if (dash) dash.setCurrentTrack(t.__track);
     else {
       all.forEach(function (x) {
         if (x.type !== t.type) return;
         var chosen = on && x === t;
         if (x.type === 1) x.__track.enabled = chosen;
-        else if (x.type === 2) x.__track.mode = chosen ? 'showing' : 'disabled';
+        else if (x.type === 2 && 'mode' in x.__track) x.__track.mode = chosen ? 'showing' : 'disabled';
+        else if (x.type === 2) return;
         else x.__track.selected = chosen;
       });
     }
@@ -1540,13 +1604,15 @@
       return x + '<video_display_format width="3840" height="2160" frame_rate="50" bit_depth="10" colorimetry="bt709 bt2020"/>';
     })();
     window.__HBBTV_HEVC_CAPS = HEVC_CAPS;
-    // H.264 in MP4 or DASH; more: further attributes.
+    // H.264 in MP4 or DASH; more: further attributes. Subtitles in the stream come with DASH only
     var avcCaps = window.__HBBTV_AVC_CAPS = function (dash, more) {
       var x = '';
-      ['HEAAC', 'E-AC3'].forEach(function (audio) {
-        ['SD', 'HD'].forEach(function (size) {
-          x += '<video_profile name="MP4_AVC_' + size + '_25_' + audio + '" type="video/mp4"' +
-               (dash ? ' transport="dash"' : '') + (more || '') + '/>';
+      (dash ? ['', '_EBUTTD'] : ['']).forEach(function (sub) {
+        ['HEAAC', 'E-AC3'].forEach(function (audio) {
+          ['SD', 'HD'].forEach(function (size) {
+            x += '<video_profile name="MP4_AVC_' + size + '_25_' + audio + sub + '" type="video/mp4"' +
+                 (dash ? ' transport="dash"' : '') + (more || '') + '/>';
+          });
         });
       });
       return x;
