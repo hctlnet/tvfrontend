@@ -463,8 +463,8 @@ static int queue_all(void) {
 
 /* ---- transponders ---- */
 
-/* the C/N of the last scans, a way each: "14.5 / 16.9 dB" (our tvheadend fork: cn_scan "f:l:1453 r:l:1685"), else that of the
- * last scan. States: l the FEC locked, n it did not, c and u nothing locked, "-" not measured */
+/* the C/N of the last scans, a way each: "14.5 / 16.9 dB" (our tvheadend fork: cn_scan "f:l:1453 r:l:1685"), else that
+ * of the last scan. States: l the FEC locked, n it did not, c and u nothing locked, "-" not measured */
 static void cn_text(const cJSON *m, char *out, size_t n) {
     const char *s = jstr(m, "cn_scan");
     char val[2][20] = {"", ""};

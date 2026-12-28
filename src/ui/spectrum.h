@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * The spectrum of a satellite network (full screen, over the server page;
- * our tvheadend fork with the Neumo driver): the result of the last blind scan with
- * its carriers and the transponders of the network, a new blind scan, tuning
- * a carrier, and the live view of a narrow window for turning a dish or an
- * LNB by hand, with the C/N of a second tuner. Main thread only.
+ * The spectrum of a satellite network (full screen, over the server page; our
+ * tvheadend fork with the Neumo driver): the result of the last blind scan
+ * with its carriers and the transponders of the network, a new blind scan,
+ * tuning a carrier, and the live view of a narrow window for turning a dish or
+ * an LNB by hand, with the C/N of a second tuner. Main thread only.
  */
 #pragma once
 
