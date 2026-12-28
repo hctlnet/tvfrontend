@@ -23,6 +23,8 @@ typedef void (*tvhapi_cb)(void *user, const cJSON *reply, const char *err);
  * ("/comet/poll"). Then name, value, name, value, ..., NULL; an argument
  * with the value NULL is left out. */
 void tvhapi_call(const char *path, tvhapi_cb cb, void *user, ...) __attribute__((sentinel));
+/* the same as a POST: for calls that change something, and for arguments of any length */
+void tvhapi_post(const char *path, tvhapi_cb cb, void *user, ...) __attribute__((sentinel));
 
 /* the address of a path from the root with the login, for a request of one's own; 0 = ok, -1 = there is no server */
 int tvhapi_url(const char *path, char *out, size_t n);

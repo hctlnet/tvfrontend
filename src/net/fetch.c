@@ -15,6 +15,7 @@
 typedef struct job {
     struct job *next;
     char url[FETCH_URL_MAX];
+    char *form; /* of a POST, NULL = GET */
     fetch_cb cb;
     void *user;
     int status;
@@ -33,7 +34,9 @@ static void done_push(job *j);
 
 static void run(job *j) {
     http_conn c;
-    int rc = http_open_quiet(j->url, NULL, NULL, &c);
+    int rc = j->form ? http_request("POST", j->url, "Content-Type: application/x-www-form-urlencoded\r\n", j->form,
+                                    strlen(j->form), NULL, &c)
+                     : http_open_quiet(j->url, NULL, NULL, &c);
     j->status = c.status;
     if (rc != 0) return;
     size_t cap = 0;
@@ -84,17 +87,7 @@ static void done_push(job *j) {
     if (g_wake) g_wake();
 }
 
-void fetch_get(const char *url, fetch_cb cb, void *user) {
-    job *j = calloc(1, sizeof(*j));
-    if (!j) return;
-    snprintf(j->url, sizeof(j->url), "%s", url);
-    j->cb = cb;
-    j->user = user;
-    if (!strncmp(url, "local:", 6)) {
-        j->status = g_local ? g_local(url + 6, &j->body, &j->len) : 404;
-        done_push(j);
-        return;
-    }
+static void queue(job *j) {
     pthread_mutex_lock(&g_lock);
     if (g_queue_tail) g_queue_tail->next = j;
     else g_queue = j;
@@ -109,6 +102,71 @@ void fetch_get(const char *url, fetch_cb cb, void *user) {
     }
 }
 
+void fetch_get(const char *url, fetch_cb cb, void *user) {
+    job *j = calloc(1, sizeof(*j));
+    if (!j) return;
+    snprintf(j->url, sizeof(j->url), "%s", url);
+    j->cb = cb;
+    j->user = user;
+    if (!strncmp(url, "local:", 6)) {
+        j->status = g_local ? g_local(url + 6, &j->body, &j->len) : 404;
+        done_push(j);
+        return;
+    }
+    queue(j);
+}
+
+int fetch_escape(char *out, size_t n, size_t *o, const char *s) {
+    static const char hex[] = "0123456789ABCDEF";
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char) *s;
+        int plain = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || strchr("-_.~", ch);
+        if (*o + 4 > n) return -1;
+        if (plain) out[(*o)++] = (char) ch;
+        else {
+            out[(*o)++] = '%';
+            out[(*o)++] = hex[ch >> 4];
+            out[(*o)++] = hex[ch & 15];
+        }
+    }
+    out[*o] = 0;
+    return 0;
+}
+
+void fetch_postv(const char *url, fetch_cb cb, void *user, va_list args) {
+    va_list again;
+    size_t n = 1, o = 0;
+    const char *name, *val;
+    va_copy(again, args);
+    while ((name = va_arg(again, const char *)) != NULL)
+        if ((val = va_arg(again, const char *)) != NULL) n += (strlen(name) + strlen(val)) * 3 + 8;
+    va_end(again);
+    job *j = calloc(1, sizeof(*j));
+    if (j) j->form = calloc(1, n);
+    if (!j || !j->form) {
+        free(j);
+        return;
+    }
+    while ((name = va_arg(args, const char *)) != NULL) {
+        if (!(val = va_arg(args, const char *))) continue;
+        if (o) j->form[o++] = '&';
+        fetch_escape(j->form, n, &o, name);
+        j->form[o++] = '=';
+        fetch_escape(j->form, n, &o, val);
+    }
+    snprintf(j->url, sizeof(j->url), "%s", url);
+    j->cb = cb;
+    j->user = user;
+    queue(j);
+}
+
+void fetch_post(const char *url, fetch_cb cb, void *user, ...) {
+    va_list args;
+    va_start(args, user);
+    fetch_postv(url, cb, user, args);
+    va_end(args);
+}
+
 void fetch_poll(void) {
     pthread_mutex_lock(&g_lock);
     job *list = g_done;
@@ -118,6 +176,7 @@ void fetch_poll(void) {
         job *j = list;
         list = j->next;
         j->cb(j->user, j->status, j->body, j->len);
+        free(j->form);
         free(j->body);
         free(j);
     }
