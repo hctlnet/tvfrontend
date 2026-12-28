@@ -18,8 +18,8 @@ typedef struct {
     void (*video)(int x, int y, int w, int h); /* video window 1920x1080, w = 0: full screen */
     const char *(*window_id)(void);            /* TVF's exported video window */
     void (*source)(int w, int h);              /* decoder picture size (VIDEO_INFO), 0 = live picture */
-    int (*may_play)(void);                     /* the page may take the decoder from the live picture (an app
-                                                * is shown, not just preloaded); NULL = always */
+    int (*may_play)(void);                     /* the page may take the decoder from the live picture (its app
+                                                * is visible); NULL = always */
 } webmedia_actions;
 
 /* Open the socket; view_w = width of tvf-web's view (page pixels ->

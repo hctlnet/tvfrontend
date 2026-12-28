@@ -135,10 +135,10 @@ installation and usage are in the [README](../README.md).
   no message in the running subscription for 10 s (IPTV: no data for 8 s over
   HTTP), or no new picture for 10 s although data is arriving (picture watchdog; not
   for radio and pause) – then "picture frozen". Retries after 1, 2, 4, 8, then every 10 s
-* HbbTV preload: after 5 s on a channel TVF loads its HbbTV app invisibly (also again 5 s
-  after closing it); all keys stay with TVF, red then shows the app and passes the red
-  key on at once (RTL/ORF react within ~0.1–0.5 s instead of 2–2.5 s). Zapping through
-  loads nothing; a channel change discards the preloaded app.
+* The HbbTV app of a channel starts as soon as the channel shows its picture, and it is visible when
+  it wants to be, as TS 102 796 asks for. Whether its keys are the app's at once or only after red is
+  the key layout (see "Keys"). An app that the next channel signals as well goes on when the channel
+  changes.
 * HbbTV (red in the live picture) only in TVF's own renderer (WPE WebKit from the
   package `com.lsd.tvf.web`, see below). The former overlay (HTML5 app
   `com.lsd.tvf.hbbtv` placed on top of TVF) is no longer supported.
@@ -182,27 +182,33 @@ Two key layouts can be chosen in the settings ("Key layout"); the table shows
 | ← / → | Timeshift −30 s / in timeshift +30 s (live at the end) | Page | −10 / +30 s |
 | Back | In timeshift: back to live, otherwise dismiss input/banner, otherwise channel list | Close | Recording list |
 | Wheel | Channel ±1, in timeshift ±30 s | Up/down | ±30 s |
-| Red | HbbTV | −2 h | – |
-| Green | Short: recordings, long: settings | +2 h | – |
+| Red | Short: HbbTV, long: settings | −2 h | – |
+| Green | Recordings | +2 h | – |
 | Yellow | Audio track / subtitles / region | Short: grid ↔ now/next, long: search | Audio track |
 | Blue | Teletext | Groups | – |
 | REC | Recording dialog | Recording dialog | – |
 | Stop | Quit app | – | Recording list |
 
-**HbbTV first:** after 5 s on a channel its HbbTV app starts visibly, as on an
-HbbTV TV: without the opening red key (a red-button app shows its hint) and
-without error messages. When red starts the app instead, TVF passes that red on
-once the app's keyset has settled - red-button apps wait hidden for it (the ARD
-Startleiste requests navigation keys while hidden); an app that ends or hides
-within 3 s of that red was already showing its interface (Anixe+: red = exit) and
-is started again without it, and the next start leaves the red out. Closed, it
-does not come back by itself on that channel;
-red shows it again at once. The colour keys then work as described next for an
-open HbbTV app. Without a visible app green/yellow/blue open recordings, audio
-and teletext directly (short or long), red opens HbbTV, a long red press opens the
-settings - also while an app that started by itself shows only its hint; a long
-red press closes such an app only once it is in front (opened with red, or it
-took a key). Long OK opens the programme info window as long as the app does not take OK.
+**HbbTV in both layouts:** the app that a channel signals as autostart starts right after the channel
+change, visible as soon as it calls `show()`. What differs is who gets the arrows, OK and Back:
+
+* *Standard*: they stay with TVF until red opens the app. From then on every key goes to the app that
+  its keyset asks for, and the others go to TVF. When the app is closed or hides itself, all of them
+  belong to TVF again.
+* *HbbTV first*: the app gets the keys of its keyset at once, as on an HbbTV TV.
+
+Red always goes to the app first. If it is pressed before the autostart app has loaded, the app gets it
+right after that. An app that never calls `show()` becomes visible with red. If a channel has no autostart
+app, red starts the one that is only signalled as present, and it starts a closed app again. An app that
+ends three times within 10 s of its start does not come back by itself on that channel.
+CH+/CH-, the teletext key and Exit never go to an app (TS 102 796, table 12); Exit ends it, and the
+autostart app of the channel starts again. Blue without teletext in the broadcast opens the digital
+teletext of the channel, if there is one (5.3.4). Without a visible app green/yellow/blue open
+recordings, audio and teletext directly (short or long), and a long red press opens the settings, also
+while an app only shows its hint. Long OK opens the programme info window as long as the app does not take OK.
+
+While a view of TVF covers the app, or the keys are TVF's, the window of the page has no focus: it gets
+`blur`, and `focus` when it has the keys again (10.2.2.1).
 
 While HbbTV is open in its own renderer, the colour keys belong to the HbbTV app:
 short presses go to it (if its keyset requests them, otherwise only a hint is
@@ -248,10 +254,25 @@ page often releases it to play a video of its own. `setChannel(null)` and an app
 its http(s) URL are broadcast-independent (A.2.4.1): they cannot bind to the channel any more.
 
 The keyset of an app is empty until the app sets it, and `keyset.value` says so, as 7.2.5 of the OIPF
-DAE asks for. There are pages that only set their keys after they have found 0 there, and others that
-wait for keys without ever setting any: these get all keys once the user has opened them, which
-10.2.2.1 of TS 102 796 allows. An app that starts by itself gets the digits and the playback keys
-after its first key (10.2.2.1).
+DAE asks for; a broadcast-independent app starts with all keys. It belongs to the app: the next page
+of the app finds it as the page before has left it, and so with `Application.visible`. There are pages that only set their keys after they have found 0 there, and others that
+wait for red without ever setting any: these get red. An app that starts by itself gets the digits and the playback keys
+after its first key (10.2.2.1). The Info key is not for applications (table 12).
+
+An app that calls `hide()` keeps running (OIPF DAE 4.4.6; the page gets `visibilitychange`). The TV
+has the keys and the whole picture again, red goes to the hidden app, and `show()` brings it back. If
+the app takes no red while it is hidden, red starts it anew (6.2.4). An app that hides itself and still plays
+a video of its own 1.5 s later is ended, because the video would have to run on unseen.
+
+`createApplication()` leaves the calling app in place until the first page of the new one is there. If that
+does not load, or the server answers with an error status, the calling app goes on and gets
+`ApplicationLoadError` (6.2.2.11).
+
+On a channel change (figure 13 of TS 102 796) an app goes on if the new channel signals it as well and it is
+not bound to its service; otherwise it ends, and the autostart app of the new channel starts. Each new version
+of the AIT is judged by figure 14: an app that is no longer in it, or has the control code KILL, ends. In
+timeshift only apps run whose AIT allows it (`application_recording_descriptor`, 6.2.2.4).
+
 
 The page also gets the running and the following programme with their parental rating, the search in the
 known events of the channel (`oipfSearchManager`), and the country that is set on the TV.
@@ -264,6 +285,14 @@ The OIPF replacement differs from the standards in these points:
 * `bindToCurrentChannel()` while a video of the page is still playing stays in "connecting"; it does
   not report an error.
 * `requestAccessToDistinctiveIdentifier()` always refuses.
+* `xmlCapabilities` leaves out MPEG-2 transport streams over HTTP, the synchronisation (`sync_tl`), HDR in
+  DASH, which has not been tested, and `audio_system`, as the TV does not say how its sound goes out.
+  With Widevine every video profile names that DRM system, although clear videos play as well: a widespread
+  player library takes a profile without `DRMSystemID` for support of all DRM systems and would then
+  choose PlayReady, which WebKit does not have.
+* There is no `createMediaSynchroniser()` and no `createCSManager()`, and `isObjectSupported()` says so.
+  tvheadend starts the time stamps of a channel anew, so the time line of the broadcast is not known here.
+* Applications and files in the DSM-CC object carousel are not available, as HTSP does not carry it.
 
 Selecting the current channel again (channel list, EPG, digits) does not restart
 it as long as it is playing cleanly – only the banner appears (in timeshift
@@ -283,10 +312,8 @@ Unknown keys are logged with their scancode.
 
 ## Settings
 
-Green held (0.6 s) in live TV without HbbTV opens the settings page; a short press
-still opens the recordings. With the key layout "HbbTV first" a long red press
-opens it (while no HbbTV app is in front: one that started by itself and shows
-only its hint does not count). The keys start in the list of the sections on the left:
+A long red press opens the settings page, in both key layouts (while no HbbTV app is in
+front: one that started by itself and shows only its hint does not count). The keys start in the list of the sections on the left:
 up/down show a section at once, OK or right goes into it; Back (or left on a row without
 a choice) returns there, Back in the list closes the page. Up/down select a row, OK or
 left/right change a choice, OK on a text row opens an on-screen keyboard and on a port a
@@ -299,7 +326,7 @@ kept), closing the page or Cancel discards.
 |---|---|---|
 | Language | Automatic (TV) | every `res/lang/*.json` plus English |
 | Skin, Skin of the banner | Classic, As the others | look and layout of the screens (`res/skins`, see [SKINS.md](SKINS.md)); take effect without the restart |
-| Key layout | Standard | Standard: green long = settings; HbbTV first: HbbTV starts visibly, settings with a long red press (see "Keys") |
+| Key layout | Standard | HbbTV starts by itself in both. Standard: arrows, OK and Back only after red; HbbTV first: at once (see "Keys") |
 | On-screen keyboard | Automatic (TV) | QWERTY, QWERTZ or AZERTY; automatic: the TV's own keyboard in its menu language, else its first one (webOS `localeInfo.keyboards`), and the language of TVF if the TV tells none |
 | Search for servers | – | OK: mDNS query for `_htsp._tcp` (tvh's Avahi announcement, `mdns.c`), 1.5 s; left/right picks a server found and fills address and ports |
 | TVheadend server address, HTTP/HTSP port | – (build option `TVF_DEFAULT_TVH_HOST`), 9981, 9982 | without an address TVF searches at the start: exactly one server is taken (restart), else the page opens |
@@ -349,7 +376,8 @@ fork (`hctlnet/tvheadend`, in `main`) sends a PID of
 stream type 0x0C as a stream of type `DSMCC` whose packets are the raw stream
 descriptor sections (table 0x3D). `sidedata.c` passes each new version of a stream
 event once to the page (`__tvfSE`, `hbbweb.c`), the OIPF replacement to the
-listeners of `addStreamEventListener` - the event names come from the stream event
+listeners of `addStreamEventListener`, which an object only accepts and keeps while it presents
+the channel or is stopped (TS 102 796 8.2.1.1) - the event names come from the stream event
 description file (XML, fetched over HTTP); StreamEvent objects in the object
 carousel (`dvb:` URLs) answer with status "error". ARD's HbbTV player takes its
 subtitles this way (`sevent.xml`, event `subtit`), ORF sends subtitles as stream
@@ -544,6 +572,9 @@ in a trusted network only.
     echo "KEYSHORT YELLOW" | socat - UDP:<tv>:5556          # colour key or OK, short/long as if pressed (KEYLONG ...)
     echo "CHANNEL 208" | socat - UDP:<tv>:5556              # tune a channel by its number (instead of digits)
     echo "SERVICE <uuid> SWR3" | socat - UDP:<tv>:5556      # play a service of tvh without a channel (as the service list does; name optional)
+    echo 'AIT {"name":"Channel","ids":[1,1007,4911],"apps":[{"org":1,"app":1,"control":1,"url":"http://..."}]}' | socat - UDP:<tv>:5556
+                                                          # start the HbbTV app of a channel without tuning it
+    echo "KEYLAYOUT hbbtv" | socat - UDP:<tv>:5556          # key layout of this run (classic: Standard); not stored
     echo "TRAFFIC 1" | socat - UDP:<tv>:5556                # test: a traffic announcement of the channel on (TRAFFIC 0: off) - its volume steps
     echo "SIZE 130 2" | socat - UDP:<tv>:5556              # the lists at 130 %, the time grid with 2 hours; not stored
     echo "SKIN glass" | socat - UDP:<tv>:5556               # a skin for all screens (SKIN banner glass: for a group; SKIN reload: read the files again); not stored
@@ -623,7 +654,7 @@ memory, so that a page can replace the buffered video alone (another quality) wi
 While a page is paused, WebKit hands out no data, not even after a seek; the old picture then stays on
 the screen until the page plays again. A/V objects offer the speeds 0.5, 1, 1.5, 2 and 4 if the TV's
 media library has `SetPlayRate`; for any other value the page gets the closest one (`polyfill.js`). An
-app that is only preloaded does not get the decoder; the live picture keeps it. The TV has two decoders. A
+app that is not visible does not get the decoder; the live picture keeps it. The TV has two decoders. A
 third pipeline makes it send error 600 to the oldest one, and `Load()` of the new one waits until that is
 unloaded, for 20 s at most (then error 601). A video that the page has paused therefore gives up its pipeline
 and gets a new one when it plays again. `WEBMEDIACT LIVE|none` sets

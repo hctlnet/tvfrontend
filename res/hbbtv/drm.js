@@ -3,8 +3,8 @@
  * TVF: OIPF DRM agent (application/oipfDrmAgent) for HbbTV pages in TVF's own
  * renderer, mapped onto LG's PlayReady service in TVF (hbbdrm.c). Runs
  * after the OIPF polyfill (polyfill.js): its object prototype gets
- * sendDRMMessage & co., the capability list reports PlayReady (ORF ON checks for
- * a DASH video_profile with DRMSystemID). The TV's DRM client fetches the license
+ * sendDRMMessage & co., the capability list reports PlayReady (as the DRMSystemID of
+ * a DASH video_profile). The TV's DRM client fetches the license
  * itself - the page only supplies initiators (license URL, CustomData).
  */
 
@@ -39,43 +39,20 @@
   } catch (e) { /* no localStorage */ }
 })();
 
-/*
- * ORF ON has two players, and a list on ORF's server says on which TVs each of them may
- * play protected videos. LG TVs that report HbbTV/1.5 or newer, as TVF does, are meant to
- * use the one that needs MSE and EME. Without EME only the HbbTV player is left, and the
- * list does not allow it for them (message P0004). It does work, though: the agent below
- * has the TV's DRM client fetch the license, and LG's pipeline plays the video. So allow it
- * here. Reporting an older version would help as well, but the app has no login then.
- */
-(function () {
-  if ((window.__HBBTV_FWD && window.__HBBTV_FWD.eme) || !/(^|\.)orf\.at$/.test(location.hostname)) return;
-  // calls fn once, as soon as the page sets obj[name]
-  function whenSet(obj, name, fn) {
-    if (obj[name]) { fn(obj[name]); return; }
-    Object.defineProperty(obj, name, {
-      configurable: true, enumerable: true,
-      get: function () { return undefined; },
-      set: function (v) {
-        Object.defineProperty(obj, name, { configurable: true, enumerable: true, writable: true, value: v });
-        if (v) fn(v);
-      }
-    });
-  }
-  whenSet(window, 'HbbTV', function (lib) {
-    whenSet(lib, 'Features', function (features) {
-      var isEnabled = features.isEnabled;
-      if (typeof isEnabled !== 'function') return;
-      features.isEnabled = function (id) {
-        return id === 'DRM_OIPF' || isEnabled.apply(this, arguments);
-      };
-    });
-  });
-})();
-
 (function () {
   'use strict';
   if (window.__tvfDrm || typeof HTMLObjectElement === 'undefined') return;
-  function post(m) { try { window.webkit.messageHandlers.tvf.postMessage(m); } catch (e) { /* no TVF */ } }
+  function post(m) {
+    m.app = (window.__HBBTV_FWD || {}).app; // see polyfill.js
+    try { window.top.webkit.messageHandlers.tvf.postMessage(m); } catch (e) { /* no TVF, or a foreign frame */ }
+  }
+  // TVF only speaks to the top document, which passes it on to the frames of its origin
+  var MARK = window.top === window ? '' : '-' + Math.floor(Math.random() * 1e6);
+  function frames(name, args) {
+    for (var i = 0; i < window.frames.length; i++) {
+      try { window.frames[i].__tvfDrm[name].apply(null, args); } catch (e) { /* a foreign frame */ }
+    }
+  }
   var PR = 'urn:dvb:casystemid:19219';
   var D = window.__tvfDrm = { seq: 0, pending: {} };
   var proto = HTMLObjectElement.prototype;
@@ -96,7 +73,7 @@
   }
 
   proto.sendDRMMessage = function (msgType, msg, systemId) {
-    var id = String(++D.seq);
+    var id = ++D.seq + MARK;
     var sid = String(systemId);
     if (sid !== PR) {
       // PlayReady only: 5 = unknown DRM system
@@ -118,7 +95,8 @@
   D.result = function (id, code, resultMsg) {
     var el = D.pending[id];
     delete D.pending[id];
-    if (el) fire(el, 'DRMMessageResult', { msgID: id, resultMsg: resultMsg, resultCode: code }, [id, resultMsg, code]);
+    if (!el) frames('result', arguments);
+    else fire(el, 'DRMMessageResult', { msgID: id, resultMsg: resultMsg, resultCode: code }, [id, resultMsg, code]);
   };
   // rights error (DRM service subscription): to agent, A/V and broadcast objects
   D.rights = function (state, contentId, rightsUrl) {
@@ -129,6 +107,7 @@
         fire(list[i], 'DRMRightsError', { errorState: state, contentID: contentId, DRMSystemID: PR, rightsIssuerURL: rightsUrl },
              [state, contentId, PR, rightsUrl]);
     }
+    frames('rights', arguments);
   };
 
   // Capabilities: like the polyfill, plus the DRM for DASH (HbbTV 10.2.4). Without
@@ -141,8 +120,7 @@
   var EME = !!(window.__HBBTV_FWD && window.__HBBTV_FWD.eme);
   var DRMID = EME ? 'urn:dvb:casystemid:19156' : PR;
   function video(dash, drm) {
-    var a = ' type="video/mp4"' + (dash ? ' transport="dash"' : '') + (drm ? ' DRMSystemID="' + DRMID + '"' : '') + '/>';
-    return '<video_profile name="MP4_AVC_SD_25_HEAAC"' + a + '<video_profile name="MP4_AVC_HD_25_HEAAC"' + a;
+    return window.__HBBTV_AVC_CAPS(dash, drm ? ' DRMSystemID="' + DRMID + '"' : '');
   }
   // the HEVC profiles of polyfill.js (UHD panel) name no DRM system
   function hevc() {
@@ -155,14 +133,13 @@
       get: function () {
         if (!caps)
           caps = new DOMParser().parseFromString(
-            '<profilelist><ui_profile name="OITF_HD_UIPROF+DVB_S+TRICKMODE+DRM"><ext><parentalcontrol schemes="dvb-si">true' +
-            '</parentalcontrol><clientMetadata type="dvb-si">true</clientMetadata></ext></ui_profile>' +
-            '<audio_profile name="MPEG1_L3" type="audio/mpeg"/>' +
-            '<audio_profile name="MP4_HEAAC" type="audio/mp4" transport="dash" DRMSystemID="' + DRMID + '"/>' +
-            (EME ? video(false, true) + video(true, true)
-                 : video(false, false) + video(true, false) + video(true, true)) +
-            hevc() +
-            '<drm DRMSystemID="' + DRMID + '">MP4_CENC</drm></profilelist>', 'text/xml');
+            window.__HBBTV_CAPS_XML('+DRM',
+              ['MPEG1_L3" type="audio/mpeg', 'HEAAC" type="audio/mp4',
+               'MP4_HEAAC" type="audio/mp4" transport="dash" DRMSystemID="' + DRMID, 'MP4_E-AC3" type="audio/mp4',
+               'MP4_E-AC3" type="audio/mp4" transport="dash" DRMSystemID="' + DRMID],
+              (EME ? video(true, true) + video(false, true)
+                   : video(true, false) + video(true, true) + video(false, false)) +
+              hevc() + '<drm DRMSystemID="' + DRMID + '">MP4_CENC</drm>'), 'text/xml');
         return caps;
       }, configurable: true
     });
@@ -181,7 +158,7 @@
    */
   var SELECTIVE = !!(window.__HBBTV_FWD && window.__HBBTV_FWD.selective);
   function routeDash(dj) {
-    if (!dj || !dj.MediaPlayer || dj.__tvfRoute) return dj;
+    if (!dj || !dj.MediaPlayer || dj.__tvfRoute || Object.isFrozen(dj)) return dj;
     dj.__tvfRoute = true;
     var MP = dj.MediaPlayer;
     var W = function () {
@@ -197,7 +174,7 @@
       return f;
     };
     for (var k in MP) if (Object.prototype.hasOwnProperty.call(MP, k)) W[k] = MP[k];
-    dj.MediaPlayer = W;
+    try { dj.MediaPlayer = W; } catch (e) { /* frozen by the page: as it is */ }
     return dj;
   }
   if (SELECTIVE) {
@@ -218,7 +195,7 @@
     var toLG = function (el, url) {
       var TM = window.__tvfMedia, av = el.getAttribute('data-hbbtv-av');
       if (!D.pr || !TM || !TM.adopt || el.__tvfUp) return false;
-      if (!av && (el.tagName !== 'VIDEO' || el.mediaKeys || !isDash(el, url))) return false;
+      if (!av && (el.localName !== 'video' || el.mediaKeys || !isDash(el, url))) return false;
       console.log('[drm] ' + (av ? 'A/V object' : 'DASH video') + ' after PlayReady initiator: LG pipeline');
       TM.adopt(el);
       el.src = url; /* now media.js's setter */

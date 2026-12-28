@@ -18,7 +18,10 @@
 (function () {
   'use strict';
   if (window.__tvfMedia) return;
-  function post(m) { try { window.webkit.messageHandlers.tvf.postMessage(m); } catch (e) { /* no TVF */ } }
+  function post(m) {
+    m.app = (window.__HBBTV_FWD || {}).app; // see polyfill.js
+    try { window.webkit.messageHandlers.tvf.postMessage(m); } catch (e) { /* no TVF */ }
+  }
   // els has no prototype: pages add functions to Object.prototype, and the MutationObserver below
   // would take them for elements. Its error, written into the page by the page's own error handler,
   // would call the observer again, without end.
@@ -29,7 +32,7 @@
   var nCreate0 = Document.prototype.createElement;
   var nGet = EP.getAttribute, nSet = EP.setAttribute, nRem = EP.removeAttribute, nHas = EP.hasAttribute;
 
-  function isMedia(el) { return !!el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO'); }
+  function isMedia(el) { return !!el && (el.localName === 'video' || el.localName === 'audio'); }
   function abs(u) { try { return new URL(String(u), document.baseURI).href; } catch (e) { return String(u); } }
   function fire(el, name) {
     setTimeout(function () { try { el.dispatchEvent(new Event(name)); } catch (e) { /* ignore */ } }, 0);
@@ -294,6 +297,9 @@
     var el = this, s = st(el), url = srcOf(el);
     if (!url) return Promise.reject(new DOMException('no source', 'NotSupportedError'));
     var was = s.paused;
+    M.els[s.id] = el; // the observer below has dropped it if it was not in the document
+    if (s.ended) s.time = 0;
+    s.ended = false;
     s.paused = false;
     if (was) fire(el, 'play');
     hole(el);
@@ -366,7 +372,7 @@
         delete el[OWN[i]];
       }
     }
-    Object.setPrototypeOf(el, el.tagName === 'AUDIO' ? AudioEl.prototype : VideoEl.prototype);
+    Object.setPrototypeOf(el, el.localName === 'audio' ? AudioEl.prototype : VideoEl.prototype);
     sizeAttrs(el);
     var s = st(el);
     for (var k = 0; k < own.length; k++) {
@@ -411,7 +417,9 @@
     // element removed from the document: stop playback
     for (var id in M.els) {
       var el = M.els[id];
-      if (!el.isConnected) {
+      if (el.isConnected) el.__tvf.placed = true;
+      else if (el.__tvf.placed) { // one that has never been in it plays on, like new Audio()
+        el.__tvf.placed = false;
         if (el.__tvf.started) {
           el.__tvf.started = false;
           post({ type: 'tvf-media', op: 'stop', id: el.__tvf.id });
@@ -440,7 +448,7 @@
       if (s.seeking) { s.seeking = false; fire(el, 'seeked'); }
       fire(el, 'timeupdate');
     }
-    if (u.state === 'playing') {
+    if (u.state === 'playing' || u.state === 'paused') {
       if (s.ready < 4) {
         s.ready = 4;
         fire(el, 'loadeddata');
@@ -721,7 +729,7 @@
   var MP = function () {
     return {
       create: function () {
-        var v = null, url = '', auto = true, start = 0, cbs = {};
+        var v = null, url = '', auto = true, start = 0, cbs = {}, heard = null;
         function go() {
           if (!v || !url) return;
           upgrade(v); /* element possibly not upgraded yet (innerHTML) */
@@ -731,13 +739,16 @@
         }
         function emit(n, d) { (cbs[n] || []).slice().forEach(function (f) { try { f(d || { type: n }); } catch (e) { /* ignore */ } }); }
         var p = {
-          initialize: function (view, src, ap) {
+          initialize: function (view, src, ap, t) {
             if (view) v = view;
             if (src) url = String(src);
             if (ap !== undefined) auto = !!ap;
-            if (v) {
+            if (t > 0) start = Number(t);
+            if (v && heard !== v) {
+              heard = v;
               ['playing', 'pause', 'ended', 'error', 'timeupdate', 'loadedmetadata', 'canplay', 'seeked'].forEach(function (n) {
                 v.addEventListener(n, function () {
+                  if (this !== v) return; // after reset()
                   var map = { playing: 'playbackPlaying', pause: 'playbackPaused', ended: 'playbackEnded', error: 'error',
                               timeupdate: 'playbackTimeUpdated', loadedmetadata: 'playbackMetaDataLoaded',
                               canplay: 'canPlay', seeked: 'playbackSeeked' };

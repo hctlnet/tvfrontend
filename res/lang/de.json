@@ -100,7 +100,6 @@
   "Live": "Live",
   "Loading recording …": "Aufnahme wird geladen …",
   "Channel %d does not exist": "Kanal %d gibt es nicht",
-  "HbbTV not reachable": "HbbTV nicht erreichbar",
   "HbbTV renderer missing": "HbbTV-Renderer fehlt",
   "HbbTV page not reachable": "HbbTV-Seite nicht erreichbar",
   "HbbTV: invalid certificate": "HbbTV: Zertifikat ungültig",
@@ -588,5 +587,8 @@
   "Up/down select  ·  Left/right page  ·  OK options  ·  Back": "Auf/Ab wählen  ·  Links/Rechts blättern  ·  OK Optionen  ·  Zurück",
   "Up/down select  ·  OK search  ·  Left keyboard  ·  Back close": "Auf/Ab wählen  ·  OK suchen  ·  Links Tastatur  ·  Zurück schließen",
   "Arrows choose a key  ·  OK type  ·  Digits direct  ·  Back close": "Pfeile Taste wählen  ·  OK tippen  ·  Ziffern direkt  ·  Zurück schließen",
-  "long: search": "lang: Suche"
+  "long: search": "lang: Suche",
+  "HbbTV is loading": "HbbTV wird geladen",
+  "The arrows, OK and Back now belong to HbbTV": "Pfeile, OK und Zurück gehören jetzt HbbTV",
+  "The HbbTV of this channel does not run in timeshift": "Das HbbTV dieses Kanals läuft nicht im Timeshift"
 }

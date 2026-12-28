@@ -12,48 +12,41 @@
 //   application/oipfConfiguration        configuration / localSystem
 //   A/V control (video/mp4, DASH, HLS)   play/stop/seek/playState via a
 //                                        <video> next to the object
-// Keys arrive via postMessage from the app ({type:'key', keyCode}), the
-// position of the TV picture and "exit app" go back via postMessage.
-// Channel info: window.name (JSON, set by the app).
+// Keys arrive as real key presses. What the page asks for (keyset, position of
+// the TV picture, "exit app" ...) goes straight to TVF, never through the page:
+// pages listen for messages themselves and take each of them for their own.
 (function () {
   'use strict';
-  // forward proxy (hbbtv-fwd-proxy.js): the page has its real address,
-  // nothing is rewritten - the redirections below are skipped
-  var FWD = !!window.__HBBTV_FWD;
-  var parentWin = window.parent;
+  // what TVF says about the app and the channel (hbbweb.c user_script)
+  var TVF = window.__HBBTV_FWD || {};
+  // Documents outside the application boundary, i.e. from another origin, are not
+  // trusted (TS 102 796, 6.3): for a frame of another site this throws, and what it
+  // asks for stays without effect. A frame of the application's own origin belongs to it.
+  var TOP = window.top === window;
   function post(msg) {
-    try { parentWin.postMessage(msg, '*'); } catch (e) { /* ignore */ }
+    msg.app = TVF.app;   // a message can be late: the app that has sent it
+    try { window.top.webkit.messageHandlers.tvf.postMessage(msg); } catch (e) { /* no TVF, or a foreign frame */ }
   }
   // Chromium shows "Couldn't load plugin" for unknown plugin objects:
   // the OIPF objects invisible (their position stays measurable); A/V objects
-  // are shown by a <video> next to them (see below)
+  // are shown by a <video> next to them (see below) if the page does not hide them itself
   try {
     var st = document.createElement('style');
     // TVF's renderer with the compositor hole (compositorHole below): the
     // broadcast object stays visible - an invisible element punches no hole,
     // and WebKit draws nothing for it - so the app's own visibility applies
-    var bc = FWD && window.__HBBTV_FWD.hole ? ':not([type="video/broadcast" i])' : '';
+    var bc = TVF.hole ? ':not([type="video/broadcast" i])' : '';
     // HbbTV devices show no scrollbars
-    st.textContent = 'object[type^="video/"]' + bc + ',object[type^="audio/"],object[type^="application/"]' +
-                     '{visibility:hidden !important}::-webkit-scrollbar{display:none}';
+    st.textContent = 'object[type^="application/"]:not([type*="dash+xml" i]):not([type*="mpegurl" i])' +
+                     '{visibility:hidden !important}' +
+                     'object[type^="video/"]' + bc + ',object[type^="audio/"],object[type*="dash+xml" i],object[type*="mpegurl" i]' +
+                     '{opacity:0 !important;pointer-events:none}::-webkit-scrollbar{display:none}';
     (document.head || document.documentElement).appendChild(st);
   } catch (e) { /* ignore */ }
 
-  // device detection of the apps (e.g. SAT.1/ProSieben): HbbTV in the User-Agent
-  var ua = navigator.userAgent;
-  if (!/HbbTV\//.test(ua)) {
-    ua += ' HbbTV/1.5.1 (+DRM; LGE; webOS; WEBOS6.0; 1; ;)';
-    try { Object.defineProperty(navigator, 'userAgent', { get: function () { return ua; } }); } catch (e) { /* ignore */ }
-  }
-
-  // channel: inserted by the gateway (name, number, DVB ID onid/tsid/sid -
-  // broadcaster apps choose their content by it, e.g. the ARD start bar),
-  // otherwise from window.name (set by the app, some pages clear it)
-  var channel = {};
-  if (FWD && window.__HBBTV_FWD.channel) channel = window.__HBBTV_FWD.channel;
-  else {
-    try { channel = JSON.parse(window.name || '{}'); } catch (e) { channel = {}; }
-  }
+  // the channel: name, number, DVB ID onid/tsid/sid, components, programmes and AIT. Broadcaster apps
+  // choose their content by it, e.g. the ARD start bar
+  var channel = TVF.channel || {};
 
   // ---- keys ----
   var K = {
@@ -73,30 +66,36 @@
   // The application that the terminal starts by itself gets digits and player keys only
   // after the viewer has pressed a key for it (TS 102 796 10.2.2.1). What it requests
   // before is dropped, it has to ask again.
-  var activated = !FWD || window.__HBBTV_FWD.activated !== false;
+  var activated = TVF.activated !== false;
   if (!activated) {
+    // (the key may go to a frame, but the keyset is the one of the top document)
+    window.__tvfKey = function () { activated = true; };
     window.addEventListener('keydown', function first() {
-      activated = true;
+      window.__tvfKey();
+      if (!TOP) try { window.top.__tvfKey(); } catch (e) { /* a foreign frame */ }
       window.removeEventListener('keydown', first, true);
     }, true);
   }
-  // No keys until the page asks for them (OIPF DAE 7.2.5): there are pages that call
-  // setValue() only when value is still 0
-  var keyValue = 0, keysSet = false;
+  // The keyset belongs to the application, not to the page: TVF passes on what the page before has
+  // set (TVF.keyset). At its start an app of the channel has no keys, a broadcast-independent
+  // one has all of them (OIPF DAE 7.2.5). There are pages that call setValue() only when value is
+  // still 0, and others that add keys to it.
+  var keyValue = 0;
   var keyset = {
     RED: 0x1, GREEN: 0x2, YELLOW: 0x4, BLUE: 0x8, NAVIGATION: 0x10, VCR: 0x20,
     SCROLL: 0x40, INFO: 0x80, NUMERIC: 0x100, ALPHA: 0x200, OTHER: 0x400,
     setValue: function (v) {
       keyValue = v & keyset.maximumValue;
-      keysSet = true;
       post({ type: 'hbbtv-keyset', value: keyValue });
       return keyValue;
     },
     getKeyIcon: function () { return null; }
   };
   getter(keyset, 'value', function () { return keyValue; });
-  // the keys that TVF passes on: colours, navigation, player, info, digits
-  getter(keyset, 'maximumValue', function () { return activated ? 0x1BF : 0x9F; });
+  // the keys of TS 102 796 table 12: colours, navigation, player, digits
+  getter(keyset, 'maximumValue', function () { return activated ? 0x13F : 0x1F; });
+  if (typeof TVF.keyset === 'number') keyValue = TVF.keyset & keyset.maximumValue;
+  else if (TVF.independent) keyValue = keyset.maximumValue;
   // pointer control (OIPF DAE 7.2.5.2): the page sets supportsPointer = true
   // when it handles mouse events - only then does TVF pass the Magic Remote's
   // pointer and wheel on as a mouse (otherwise click = OK, wheel = up/down)
@@ -114,232 +113,53 @@
     });
   } catch (e) { keyset.supportsPointer = false; }
 
-  // key/code like a real key press (pages that check event.key)
-  var KEY_NAMES = { 13: 'Enter', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown',
-    461: 'GoBack', 403: 'ColorF0Red', 404: 'ColorF1Green', 405: 'ColorF2Yellow', 406: 'ColorF3Blue',
-    415: 'MediaPlay', 19: 'MediaPause', 413: 'MediaStop', 417: 'MediaFastForward', 412: 'MediaRewind',
-    463: 'MediaPlayPause', 457: 'Info' };
-  function keyEvent(type, code) {
-    var name = KEY_NAMES[code] || (code >= 48 && code <= 57 ? String(code - 48) : '');
-    var ev;
-    try {
-      ev = new KeyboardEvent(type, { bubbles: true, cancelable: true, key: name,
-        code: code >= 48 && code <= 57 ? 'Digit' + name : name });
-    } catch (e) {
-      ev = document.createEvent('KeyboardEvent');
-      ev.initEvent(type, true, true);
-    }
-    return ev;
-  }
-
-  function sendKey(code) {
-    var ev = keyEvent('keydown', code);
-    try { Object.defineProperty(ev, 'keyCode', { get: function () { return code; } }); } catch (e) { /* ignore */ }
-    try { Object.defineProperty(ev, 'which', { get: function () { return code; } }); } catch (e) { /* ignore */ }
-    ev.__hbbtvSynthetic = true;
-    var target = document.activeElement || document.body || document;
-    target.dispatchEvent(ev);
-    // a synthetic Enter triggers no default action: click the focused
-    // button/link if the page has not handled it itself
-    if (code === 13 && !ev.defaultPrevented && target && target.click &&
-        /^(BUTTON|A|INPUT|SELECT|LABEL)$/.test(target.tagName))
-      target.click();
-    try {
-      var up = keyEvent('keyup', code);
-      Object.defineProperty(up, 'keyCode', { get: function () { return code; } });
-      Object.defineProperty(up, 'which', { get: function () { return code; } });
-      up.__hbbtvSynthetic = true;
-      target.dispatchEvent(up);
-    } catch (e) { /* ignore */ }
-  }
-
-  // Real key presses with the focus in this page (it navigates with
-  // DOM focus, e.g. Tele 5 consent): they stay here, with the browser's default
-  // actions - except for the TV's keys (CH+/-, Stop, Back without a
-  // keyset, everything outside the keyset): those go to the webOS app
-  function keyMask(k) {
-    return k === 403 ? 0x1 : k === 404 ? 0x2 : k === 405 ? 0x4 : k === 406 ? 0x8
-      : (k >= 37 && k <= 40) || k === 13 || k === 461 ? 0x10
-      : k === 415 || k === 19 || k === 413 || k === 417 || k === 412 || k === 463 ? 0x20
-      : k === 457 ? 0x80
-      : k >= 48 && k <= 57 ? 0x100 : 0x400;
-  }
-  function hostKey(k) {
-    if (k === 33 || k === 34 || k === 427 || k === 428 || k === 413) return true;
-    if (!keysSet) return k === 461;
-    return (keyValue & keyMask(k)) === 0;
-  }
-  if (window.top !== window) {
-    // emergency exit: Back three times within 2 s ends the HbbTV app, even if the
-    // page handles Back itself and hangs (Tele 5 player after an error);
-    // the first two go to the page as usual
-    var backTimes = [];
-    window.addEventListener('keydown', function (e) {
-      if (e.keyCode !== 461 || e.__hbbtvSynthetic) return;
-      var now = Date.now();
-      backTimes = backTimes.filter(function (t) { return now - t < 2000; });
-      backTimes.push(now);
-      if (backTimes.length < 3) return;
-      backTimes = [];
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      try { window.top.postMessage({ type: 'hbbtv-escape' }, '*'); } catch (x) { /* ignore */ }
-    }, true);
-    window.addEventListener('keydown', function (e) {
-      if (e.__hbbtvSynthetic || !hostKey(e.keyCode)) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      try { window.top.postMessage({ type: 'hbbtv-hostkey', keyCode: e.keyCode }, '*'); } catch (x) { /* ignore */ }
-    }, true);
-  }
-
-  window.addEventListener('message', function (e) {
-    var m = e.data;
-    if (m && m.type === 'key') sendKey(m.keyCode);
-  });
-
-  // absolute URL of another server -> /hbbtv/<scheme>/<host>/...
-  function viaProxy(u) {
-    try {
-      var x = new URL(u, document.baseURI);
-      // proxy URLs "normalized" to https by apps: "https://" +
-      // "/hbbtv/https/host/..." and https to the proxy itself
-      if (x.hostname === 'hbbtv' && /^\/https?\//.test(x.pathname))
-        return '/hbbtv' + x.pathname + x.search + x.hash;
-      if (x.host === window.location.host && x.protocol !== window.location.protocol)
-        return x.pathname + x.search + x.hash;
-      if (/^https?:$/.test(x.protocol) && x.origin !== window.location.origin)
-        return '/hbbtv/' + x.protocol.replace(':', '') + '/' + x.host + x.pathname + x.search + x.hash;
-      return x.href;
-    } catch (e) {
-      return u;
-    }
-  }
-
-  // Real server of this page (from /hbbtv/<scheme>/<host>/...; without
-  // prefix: the remembered one). In the HbbTV main frame the prefix is removed from
-  // the address before the app scripts run: single-page apps route via
-  // location.pathname (new ZDF app: React Router). The proxy then maps
-  // root-relative requests to the server via the hbbtvup cookie.
-  var upstream = null;
-  (function () {
-    if (FWD) return;
-    var m = /^\/hbbtv\/(https?)\/([^\/]+)(\/.*)?$/.exec(window.location.pathname);
-    // main frame: directly beneath the webOS app (or alone in the browser);
-    // window.name is no good, apps reset it (ZDF Start)
-    var appFrame = window.parent === window.top;
-    try {
-      if (m) sessionStorage.setItem('hbbtvUpstream', m[1] + '|' + m[2]);
-      else m = [null].concat((sessionStorage.getItem('hbbtvUpstream') || '').split('|'));
-    } catch (e) { /* no storage */ }
-    if (m && m[1] && m[2]) upstream = { protocol: m[1] + ':', host: m[2] };
-    if (upstream && appFrame) {
-      document.cookie = 'hbbtvup=' + encodeURIComponent(m[1] + '|' + m[2]) + '; path=/';
-      if (m[0] !== null) {   // prefix was in the path
-        try {
-          history.replaceState(history.state, '', (m[3] || '/') + window.location.search + window.location.hash);
-        } catch (e) { /* address stays */ }
-      }
-    }
-  })();
-
-  // target of the location accesses rewritten by the proxy
-  var L = window.location;
-  window.__hbbtvLoc = {
-    get href() { return L.href; },
-    set href(u) { L.href = viaProxy(String(u)); },
-    replace: function (u) { L.replace(viaProxy(String(u))); },
-    assign: function (u) { L.assign(viaProxy(String(u))); },
-    reload: function () { L.reload(); },
-    get protocol() { return upstream ? upstream.protocol : L.protocol; },
-    get host() { return upstream ? upstream.host : L.host; },
-    get hostname() { return upstream ? upstream.host.replace(/:\d+$/, '') : L.hostname; },
-    get port() { var p = upstream ? /:(\d+)$/.exec(upstream.host) : null; return upstream ? (p ? p[1] : '') : L.port; },
-    get origin() { return L.origin; },
-    get pathname() { return L.pathname; },
-    get search() { return L.search; },
-    get hash() { return L.hash; },
-    set hash(h) { L.hash = h; },
-    toString: function () { return L.href; }
-  };
-
-  // postMessage to this window (the function belongs to the receiver): it
-  // comes via the proxy, its origin is the proxy's. A target other
-  // than "*" - the real server (location.protocol + "//" + location.host),
-  // an address rewritten by the proxy ("/hbbtv/https/app.usercentrics.eu/
-  // ...") - was discarded by the browser: ORF player, Usercentrics consent
-  (function () {
-    if (FWD) return;
-    var pm = window.postMessage;
-    window.postMessage = function (msg, target) {
-      var args = Array.prototype.slice.call(arguments);
-      if (typeof target === 'string' && target !== '*' && target !== window.location.origin) {
-        var o = null;
-        try { o = new URL(target, document.baseURI).origin; } catch (e) { o = null; }
-        if (o !== window.location.origin) args[1] = window.location.origin;
-      }
-      return pm.apply(window, args);
-    };
-  })();
-
-  // XHR/fetch/sendBeacon to other servers (URLs assembled at runtime, e.g. from
-  // location.origin): via the proxy, otherwise CORS/mixed content
-  (function () {
-    if (FWD) return;
-    var open = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (method, url) {
-      var args = Array.prototype.slice.call(arguments);
-      args[1] = viaProxy(String(url));
-      return open.apply(this, args);
-    };
-    if (navigator.sendBeacon) {
-      var beacon = navigator.sendBeacon;
-      navigator.sendBeacon = function (url, data) { return beacon.call(navigator, viaProxy(String(url)), data); };
-    }
-    if (window.fetch) {
-      var f = window.fetch;
-      window.fetch = function (input, init) {
-        if (typeof input === 'string') input = viaProxy(input);
-        else if (input && input.url && window.Request && input instanceof window.Request) {
-          var u = viaProxy(input.url);
-          if (u !== input.url) input = new window.Request(u, input);
-        }
-        return f.call(window, input, init);
-      };
-    }
-  })();
-
   // ---- Application Manager ----
-  var app = {
-    keyset: keyset,
-    visible: false,
-    // free memory: not known
-    privateData: { keyset: keyset, getFreeMem: function () { return -1; } },
-    show: function () { this.visible = true; post({ type: 'hbbtv-show' }); return true; },
-    hide: function () { this.visible = false; post({ type: 'hbbtv-hide' }); return true; },
-    createApplication: function (url) {
-      // dvb://current.ait/<org>.<app>: an app from the broadcaster's AIT - the
-      // webOS app resolves and loads it. If it is not in the AIT, the
-      // launch fails (null) as on a TV: the ARD start bar then loads the
-      // section itself via http (Film/Serien Highlights: 13.14 is missing)
-      var m = /^dvb:\/\/current\.ait\/([0-9a-f]+)\.([0-9a-f]+)/i.exec(String(url));
-      if (m && FWD && window.__HBBTV_FWD.channel && window.__HBBTV_FWD.channel.ait) {
-        var org = parseInt(m[1], 16), id = parseInt(m[2], 16);
-        var known = window.__HBBTV_FWD.channel.ait.some(function (a) { return a.org === org && a.app === id; });
-        if (!known) return null;
-      }
-      // another HbbTV app (e.g. a catch-up service): in the same iframe, via the
-      // proxy (otherwise this polyfill is missing there)
-      post({ type: 'hbbtv-launch', url: String(url) });
-      if (m || /^dvb:/i.test(String(url))) return app;
-      window.location.href = FWD ? String(url) : viaProxy(String(url));
-      return app;
-    },
-    destroyApplication: function () { post({ type: 'hbbtv-exit' }); },
-    activate: function () {}, deactivate: function () {},
-    addEventListener: function () {}, removeEventListener: function () {}
+  // The object of an application that createApplication() has started is that of this one, too: the new
+  // one takes its place when it has loaded
+  var managers = [], started = null;
+  function application(mine) {
+    var o = {
+      keyset: keyset,
+      visible: mine && !!TVF.visible,
+      // free memory: not known
+      privateData: { keyset: keyset, getFreeMem: function () { return -1; } },
+      show: function () { o.visible = true; post({ type: 'hbbtv-show', other: !mine }); return true; },
+      hide: function () { o.visible = false; post({ type: 'hbbtv-hide', other: !mine }); return true; },
+      createApplication: function (url) {
+        var u = String(url), ait = /^dvb:\/\/current\.ait\/([0-9a-f]+)\.([0-9a-f]+)/i.exec(u), known = !!ait;
+        if (ait) {
+          // An app from the AIT of the channel, TVF resolves the address. One that is not in it cannot
+          // be created: the ARD start bar then loads the section itself (Film/Serien Highlights)
+          var org = parseInt(ait[1], 16), id = parseInt(ait[2], 16);
+          known = !channel.ait || channel.ait.some(function (a) { return a.org === org && a.app === id; });
+        } else {
+          try { u = new URL(u, document.baseURI).href; } catch (e) { u = ''; }
+          known = /^https?:/i.test(u);
+        }
+        started = application(false);
+        if (known) post({ type: 'hbbtv-launch', url: u });
+        else window.__tvfLoadError();
+        return known ? started : null;
+      },
+      destroyApplication: function () { post({ type: 'hbbtv-exit', other: !mine }); }
+    };
+    o['private'] = o.privateData;
+    return o;
+  }
+  var app = application(true), own = app;
+  // TVF: the application that this one has started does not load (OIPF DAE 7.2.1.4)
+  window.__tvfLoadError = function () {
+    for (var n in started) delete started[n];
+    managers.forEach(function (m) { fire(m, 'ApplicationLoadError', { appl: started }); });
   };
-  app['private'] = app.privateData;
+  // One application, whatever frame asks for it: the frames of its own origin share the object
+  // of the top document, with its keyset
+  var reached = TOP;   // by TVF, which speaks to the top document
+  if (TOP) Object.defineProperty(window, '__tvfApp', { value: app });
+  else {
+    try { app = window.top.__tvfApp || app; } catch (e) { /* a foreign frame */ }
+    reached = app !== own;
+  }
 
   // ---- video/broadcast (OIPF DAE 7.13, TS 102 796 A.2.4) ----
   // methods and constants of the classes: not enumerable, "for in" finds the data only
@@ -363,17 +183,20 @@
   function dvbId(type) { return type >= 10 && type <= 16; }
 
   // terminalChannel is the number in TVF, majorChannel would be that of the broadcaster
-  var ch = new Channel({
-    channelType: channel.radio ? 1 : 0, idType: 15, name: channel.name || '', ccid: 'ccid:' + (channel.sid || 0),
-    onid: channel.onid, tsid: channel.tsid, sid: channel.sid, nid: channel.onid, dsd: undefined,
-    majorChannel: undefined, terminalChannel: channel.number
-  });
+  function currentChannel() {
+    return new Channel({
+      channelType: channel.radio ? 1 : 0, idType: 15, name: channel.name || '', ccid: 'ccid:' + (channel.sid || 0),
+      onid: channel.onid, tsid: channel.tsid, sid: channel.sid, nid: channel.onid, dsd: undefined,
+      majorChannel: undefined, terminalChannel: channel.number
+    });
+  }
+  var ch = currentChannel();
 
   // A broadcast-independent application has no access to the channel (TS 102 796 6.2.2.6):
   // started with a web address, or after setChannel(null). TVF remembers it for the
   // following pages.
-  var independent = FWD && !!window.__HBBTV_FWD.independent;
-  getter(app.privateData, 'currentChannel', function () { return independent ? null : ch; });
+  var independent = !!TVF.independent;
+  if (app === own) getter(app.privateData, 'currentChannel', function () { return independent ? null : ch; });
   function broadcastRelated() {
     if (independent) throw new DOMException('The application is broadcast-independent', 'SecurityError');
   }
@@ -412,7 +235,7 @@
   // States of the objects (7.13.1.1)
   var UNREALIZED = 0, CONNECTING = 1, PRESENTING = 2, STOPPED = 3;
   var bcEls = [];
-  function isBc(el) { return !!el && el.tagName === 'OBJECT' && /^\s*video\/broadcast/i.test(nativeGetAttr.call(el, 'type') || ''); }
+  function isBc(el) { return !!el && el.localName === 'object' && /^\s*video\/broadcast/i.test(nativeGetAttr.call(el, 'type') || ''); }
   function bcOf(el) {
     if (!el.__bc) {
       define(el, { __bc: { state: UNREALIZED, full: false } });
@@ -424,7 +247,12 @@
 
   function bcState(el, state, error) {
     bcOf(el).state = state;
+    if (state === UNREALIZED) bcGone(el);
     fire(el, 'PlayStateChange', { state: state, error: error });
+  }
+  // An object that leaves the channel: its listeners (TS 102 796 8.2.1.1)
+  function bcGone(el) {
+    seDrop(el);
   }
   function bcError(el, c, error) { fire(el, 'ChannelChangeError', { channel: c, errorState: error }); }
 
@@ -434,10 +262,27 @@
       if (bcEls[i] === el) continue;
       if (bcActive(bcEls[i])) return true;
       bcOf(bcEls[i]).state = UNREALIZED;
+      bcGone(bcEls[i]);
     }
     return false;
   }
 
+  // TVF: another channel is selected, and the application may be one of that channel, too
+  window.__tvfMoved = function () {
+    bcBound().forEach(function (el) {
+      seDrop(el);
+      bcState(el, CONNECTING);
+    });
+  };
+  // TVF: it is, and this is the channel. __tvfBC follows with the picture of it
+  window.__tvfChannel = function (c) {
+    channel = c;
+    ch = currentChannel();
+    compsText = JSON.stringify(channel.components || []);
+    comps = (channel.components || []).map(component);
+    seDescs = {};
+    window.__tvfProgrammes(channel.programmes || []);
+  };
   // TVF shows the picture (again): connecting objects are presenting
   window.__tvfBC = function () {
     bcEls.forEach(function (el) {
@@ -449,7 +294,7 @@
   function bcConnect(el, why) {
     bcState(el, CONNECTING);
     post({ type: 'hbbtv-broadcast', on: true, why: why });
-    if (!FWD || parentWin !== window) later(window.__tvfBC);   // nobody reports the picture there
+    if (!reached) later(window.__tvfBC);   // nobody reports the picture there
   }
 
   function bcBind(el) {
@@ -549,13 +394,13 @@
     }
   }
 
-  // TVF's own renderer (__HBBTV_FWD.hole, WebKit patch tvf-video-hole) punches
+  // TVF's own renderer (TVF.hole, WebKit patch tvf-video-hole) punches
   // the hole in the compositor, as media.js does for <video>: everything
   // composited below the object is cut away, whatever draws there - also the
   // backgrounds of elements that are not its ancestors, which punchHole()
   // cannot reach (Anixe's film list: picture hidden, sound on). punchHole()
-  // stays for bundles without it and does no harm with it.
-  var NATIVE_HOLE = FWD && !!window.__HBBTV_FWD.hole, holedBc = null;
+  // is for bundles without it.
+  var NATIVE_HOLE = !!TVF.hole, holedBc = null;
   function closeCompositorHole() {
     if (!holedBc) return;
     Element.prototype.removeAttribute.call(holedBc, 'tvf-hole');
@@ -563,7 +408,6 @@
     holedBc = null;
   }
   function compositorHole(el) {
-    if (!NATIVE_HOLE) return;
     if (holedBc !== el) closeCompositorHole();
     holedBc = el;
     // own compositing layer, even if the page has overwritten will-change
@@ -573,8 +417,15 @@
   }
 
   function postRect(r) {
-    post({ type: 'hbbtv-video', x: r.left, y: r.top, w: r.width, h: r.height,
-           vw: window.innerWidth, vh: window.innerHeight });
+    var x = r.left, y = r.top, w = window;
+    try {
+      for (; w !== window.top; w = w.parent) {   // in a frame: from its corner to that of the page
+        var f = w.frameElement, o = f.getBoundingClientRect();
+        x += o.left + f.clientLeft;
+        y += o.top + f.clientTop;
+      }
+    } catch (e) { return; /* a foreign frame */ }
+    post({ type: 'hbbtv-video', x: x, y: y, w: r.width, h: r.height, vw: w.innerWidth, vh: w.innerHeight });
   }
 
   function videoRect(el) {
@@ -582,8 +433,8 @@
       // full screen: the whole window, whatever the size of the object is
       var r = bcOf(el).full ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
                           : el.getBoundingClientRect();
-      compositorHole(el);
-      punchHole(el, r);
+      if (NATIVE_HOLE) compositorHole(el);
+      else punchHole(el, r);
       postRect(r);
     } catch (e) { /* ignore */ }
   }
@@ -610,7 +461,7 @@
   var avEls = [];
 
   function isAv(el) {
-    return !!el && el.tagName === 'OBJECT' && AV_TYPE.test(nativeGetAttr.call(el, 'type') || '');
+    return !!el && el.localName === 'object' && AV_TYPE.test(nativeGetAttr.call(el, 'type') || '');
   }
 
   function avOf(el) { return el.__av && isAv(el) ? el.__av : null; }
@@ -619,7 +470,8 @@
     if (!el.__av) {
       // start: position (ms) that seek() has set while nothing was playing; queued: see avQueue()
       el.__av = { url: '', state: 0, speed: 0, error: undefined, video: null, dash: null,
-                  loaded: false, loadId: 0, full: false, timer: null, start: null, queued: null };
+                  loaded: false, loadId: 0, full: false, timer: null, start: null, queued: null,
+                  seen: false };
       avEls.push(el);
     }
     return el.__av;
@@ -657,36 +509,73 @@
   }
   function setUrl(el, v) {
     var a = av(el), url = absolute(v);
+    // "data" itself would make the browser load it. A copy of the object finds it here
+    if (url) nativeSetAttr.call(el, 'data-tvf-url', url);
+    else nativeRemoveAttr.call(el, 'data-tvf-url');
     if (url === a.url) return;
     if (a.state !== 0) avStop(el);
     a.url = url;
     a.start = a.queued = null;
+    a.error = undefined;
   }
 
   // object from parser/innerHTML/.type=: take over the data attribute before
   // the browser loads it as a plugin
   function adopt(el) {
-    if (!isAv(el)) return;
+    if (!isAv(el)) { foreign(el); return; }
     var d = nativeGetAttr.call(el, 'data');
-    av(el);
+    if (d === null && !el.__av) d = nativeGetAttr.call(el, 'data-tvf-url');
+    var a = av(el), type = nativeGetAttr.call(el, 'type');
+    // another type stops it like another address (OIPF DAE 7.14.1.1)
+    if (a.type !== undefined && a.type !== type && a.state !== 0) avStop(el);
+    a.type = type;
     if (d !== null) {
       nativeRemoveAttr.call(el, 'data');
       setUrl(el, d);
     }
   }
 
+  // The address was set before the type, and it is no A/V object: the browser loads it
+  function foreign(el) {
+    if (!el.__av || el.localName !== 'object' || !nativeGetAttr.call(el, 'type')) return;
+    noAv(el);
+  }
+  function noAv(el) {
+    var url = el.__av.url;
+    if (el.__av.state !== 0) avStop(el);
+    away(el);
+    delete el.__av;
+    nativeRemoveAttr.call(el, 'data-tvf-url');
+    if (url && !isBc(el)) nativeSetAttr.call(el, 'data', url);
+  }
+  // Its video leaves the page. The next play() brings it back
+  function away(el) {
+    var a = el.__av, i = avEls.indexOf(el);
+    if (i >= 0) avEls.splice(i, 1);
+    clearInterval(a.timer);
+    a.timer = null;
+    if (a.video && a.video.parentNode) a.video.parentNode.removeChild(a.video);
+  }
+
+  // In a page without layout yet, or while the object is hidden from the start, there is nothing to stop
+  function gone(el) {
+    if (!el.isConnected) return true;
+    if (getComputedStyle(el).display !== 'none') el.__av.seen = true;
+    return el.__av.seen && getComputedStyle(el).display === 'none';
+  }
+
   function place(el) {
     var a = el.__av, v = a.video;
     if (!v) return;
-    if (!el.isConnected) {
-      avStop(el);
-      if (v.parentNode) v.parentNode.removeChild(v);
-      clearInterval(a.timer);
-      a.timer = null;
+    // "display: none" unloads the object like its removal (TS 102 796 A.2.5.2)
+    if (gone(el)) {
+      a.seen = false;
+      if (a.state !== 0) avStop(el);
+      if (!el.isConnected) away(el);
       return;
     }
     if (v.parentNode !== el.parentNode || v.previousSibling !== el) el.parentNode.insertBefore(v, el.nextSibling);
-    var shown = a.loaded && el.getClientRects().length > 0 && el.style.visibility !== 'hidden';
+    var shown = a.loaded && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
     var s = v.style;
     s.display = shown ? '' : 'none';
     if (a.full) {
@@ -707,9 +596,8 @@
   }
 
   function mediaError(v) {
-    // OIPF error: 0 format not supported, 1 no connection, 2 other error
-    var c = v.error ? v.error.code : 0;
-    return c === 4 ? 0 : c === 2 ? 1 : 2;
+    // OIPF error: 0 format not supported, 1 no connection, 2 other error, 4 corrupt content
+    return [2, 2, 1, 4, 0][v.error ? v.error.code : 0];
   }
 
   function ensureVideo(el) {
@@ -717,6 +605,7 @@
     if (!a.video) {
       var v = document.createElement('video');
       nativeSetAttr.call(v, 'data-hbbtv-av', '1');
+      v.__tvfOf = el;
       v.style.cssText = 'position:absolute;background:#000;pointer-events:none;object-fit:contain;display:none';
       v.controls = false;
       v.autoplay = false;
@@ -732,15 +621,21 @@
         if (a.queued) later(function () { avNext(el, speed); });
       });
       v.addEventListener('loadedmetadata', function () {
-        if (a.loaded && a.start !== null && !a.dash) v.currentTime = a.start / 1000;   // dash.js: see load()
+        // (dash.js goes to the start that it knows in this event, too)
+        var start = a.start, id = a.loadId;
         a.start = null;
+        if (!a.loaded || start === null) return;
+        if (!a.dash) v.currentTime = start / 1000;
+        else later(function () { if (id === a.loadId) v.currentTime = start / 1000; });
       });
-      v.addEventListener('error', function () { if (a.loaded && v.error) setState(el, 6, mediaError(v)); });
+      v.addEventListener('error', function () { if (a.loaded && v.error) fail(el, mediaError(v)); });
       v.addEventListener('seeked', function () {
         if (a.loaded) fire(el, 'PlayPositionChanged', { position: Math.floor(v.currentTime * 1000) });
       });
+      if (a.volume !== undefined) v.volume = a.volume / 100;
       a.video = v;
     }
+    if (avEls.indexOf(el) < 0) avEls.push(el);
     if (!a.timer) a.timer = setInterval(function () { place(el); }, 250);
     place(el);
     return a.video;
@@ -765,13 +660,30 @@
     }
     s.onload = function () { done(true); };
     s.onerror = function () { done(false); };
-    s.src = FWD ? window.__HBBTV_FWD.dash : '/hbbtv-dash.js';
+    s.src = TVF.dash;
     (document.head || document.documentElement).appendChild(s);
+  }
+
+  // An error releases what the playback has used (OIPF DAE 7.14.1.1)
+  function fail(el, error) {
+    unload(el.__av);
+    el.__av.queued = null;   // TS 102 796 A.2.5.1
+    setState(el, 6, error);
+  }
+  // A segment did not come. dash.js goes on with the next ones: an error only if nothing plays then
+  function lost(el) {
+    var a = el.__av;
+    if (!a.lost) a.lost = setTimeout(function () {
+      a.lost = 0;
+      if (a.state === 3 || a.state === 4) fail(el, 1);
+    }, 10000);
   }
 
   function unload(a) {
     a.loadId++;
     a.loaded = false;
+    clearTimeout(a.lost);
+    a.lost = 0;
     if (a.dash) {
       try { a.dash.reset(); } catch (e) { /* ignore */ }
       a.dash = null;
@@ -854,38 +766,6 @@
   }
   numberTracks();
 
-  // A live stream has the duration Infinity (TS 102 796, 9.4.2). WebKit gives it only to streams that
-  // come without a length. The manifest of a DASH or HLS stream has one, so the duration of a live
-  // stream is 0 there, and after a pause it is the time of that pause. When the metadata is loaded,
-  // the duration of a recording is known, so 0 can only be a live stream.
-  function liveDuration() {
-    var proto = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
-    var native = proto && Object.getOwnPropertyDescriptor(proto, 'duration');
-    var ended = proto && Object.getOwnPropertyDescriptor(proto, 'ended');
-    if (!native || !native.get || !ended || !ended.get) return;
-    // while a live stream plays, WebKit's duration follows the position, so that its "ended" is
-    // true all the time; only the event tells the real end
-    ['ended', 'playing', 'seeking'].forEach(function (name) {
-      window.addEventListener(name, function (e) { e.target._tvfEnded = name === 'ended'; }, true);
-    });
-    function check(e) {
-      var el = e.target;
-      if (!(el instanceof window.HTMLMediaElement)) return;
-      el._tvfEnded = false;
-      el._tvfLive = e.type === 'loadedmetadata' && /^[^?#]*\.(mpd|m3u8)([?#;]|$)/i.test(el.currentSrc) && native.get.call(el) === 0;
-    }
-    ['loadstart', 'emptied', 'loadedmetadata'].forEach(function (name) { window.addEventListener(name, check, true); });
-    Object.defineProperty(proto, 'duration', {
-      configurable: true, enumerable: native.enumerable,
-      get: function () { return this._tvfLive && !this._tvfEnded ? Infinity : native.get.call(this); }
-    });
-    Object.defineProperty(proto, 'ended', {
-      configurable: true, enumerable: ended.enumerable,
-      get: function () { return this._tvfLive ? !!this._tvfEnded : ended.get.call(this); }
-    });
-  }
-  liveDuration();
-
   // Seconds that dash.js has to stay behind the live point, or NaN for its own default. A live
   // manifest that lists its segments one by one gets old until dash.js loads it again after
   // minimumUpdatePeriod. A player that is closer to the live point than that reaches the end
@@ -913,18 +793,24 @@
     if (/dash\+xml/i.test(nativeGetAttr.call(el, 'type') || '') || /\.mpd(\?|$)/i.test(a.url)) {
       withDash(function (ok) {
         if (id !== a.loadId) return;       // stopped in the meantime
-        if (!ok) { setState(el, 6, 2); return; }
+        if (!ok) { fail(el, 2); return; }
         try {
+          var events = window.dashjs.MediaPlayer.events;
           a.dash = window.dashjs.MediaPlayer().create();
-          a.dash.on(window.dashjs.MediaPlayer.events.ERROR, function () {
-            if (id === a.loadId) setState(el, 6, 1);
+          a.dash.on(events.ERROR, function (e) {
+            if (id !== a.loadId) return;
+            var error = e.error || {}, code = error.code;
+            if (code === 17 || code === 27) lost(el);
+            // the manifest is not valid (TS 102 796 9.4.3), or its formats are not supported
+            else fail(el, code === 10 || code === 31 || code === 32 ? 4 : code === 34 || code === 35 ? 0 : 1);
           });
-          a.dash.on(window.dashjs.MediaPlayer.events.MANIFEST_LOADED, function (e) {
+          a.dash.on(events.MANIFEST_LOADED, function (e) {
             if (id === a.loadId) a.dash.updateSettings({ streaming: { delay: { liveDelay: dashLiveDelay(e.data) } } });
           });
           a.dash.initialize(v, a.url, a.speed > 0, a.start === null ? NaN : a.start / 1000);
+          a.start = null;
         } catch (e) {
-          setState(el, 6, 2);
+          fail(el, 2);
         }
       });
     } else {
@@ -933,9 +819,9 @@
   }
 
   // Makes the picture run at the speed closest to the one asked for (OIPF DAE 7.14.1) and
-  // returns it: __HBBTV_FWD.speeds are those the TV's decoder can play at. LG's own player
+  // returns it: TVF.speeds are those the TV's decoder can play at. LG's own player
   // (media.js) only knows normal speed and ignores any other value.
-  var SPEEDS = (FWD && window.__HBBTV_FWD.speeds) || [1];
+  var SPEEDS = TVF.speeds || [1];
   function setRate(v, speed) {
     var best = SPEEDS[0], i;
     for (i = 1; i < SPEEDS.length; i++) {
@@ -953,15 +839,18 @@
     var a = av(el), v;
     speed = speed === undefined ? 1 : Number(speed);
     if (!a.url || isNaN(speed) || speed < 0) {   // no rewind
+      if (!a.url) setState(el, 6, 5);
       fire(el, 'PlaySpeedChanged', { speed: a.speed });
       return true;   // always (7.14.1), the event tells the speed
     }
     v = ensureVideo(el);
     if (!a.loaded || a.state === 0 || a.state === 6) {
+      a.error = undefined;
       a.speed = speed;
-      load(el);
       setState(el, 3);
+      load(el);
       place(el);
+      if (a.state === 6) return true;
     } else if (a.state === 5) {
       v.currentTime = (a.start || 0) / 1000;
       a.start = null;
@@ -970,7 +859,7 @@
     fire(el, 'PlaySpeedChanged', { speed: a.speed });
     if (speed === 0) {
       v.pause();
-      if (a.state === 1 || a.state === 4) setState(el, 2);
+      if (a.state === 1 || a.state === 4 || a.state === 5) setState(el, 2);
     } else {
       if (!a.dash && v.hasAttribute('src')) {
         var p = v.play();
@@ -997,9 +886,11 @@
   function avSeek(el, ms) {
     var a = av(el), v = a.video;
     ms = Number(ms);
-    if (!(ms >= 0)) return false;
-    if (a.loaded && v && v.duration > 0 && ms > v.duration * 1000) return false;
-    if (!a.loaded || a.state === 0 || a.state === 5 || a.state === 6 || (!v.readyState && !a.dash)) {
+    if (!(ms >= 0) || (a.loaded && v && v.duration > 0 && ms > v.duration * 1000)) {
+      fire(el, 'PlayPositionChanged', { position: el.playPosition });   // rejected: the one that stays
+      return false;
+    }
+    if (!a.loaded || a.state === 0 || a.state === 5 || a.state === 6 || !v.readyState) {
       a.start = ms;
       fire(el, 'PlayPositionChanged', { position: ms });
     } else {
@@ -1092,9 +983,8 @@
     selectedChanged(el, t.type);
   }
 
-  // Playback in the HbbTV app (A/V object or its own <video>, even
-  // paused): the webOS app stops its TV picture meanwhile; "off" only after
-  // 1 s of quiet (ad -> content)
+  // Playback in the HbbTV app (A/V object or its own <video>, even paused), for the extra
+  // decoders below; "off" only after 1 s of quiet (ad -> content)
   var mediaOn = false, mediaOffTimer = null;
   function mediaCheck() {
     var on = false, i, m, list = document.querySelectorAll('video,audio');
@@ -1128,7 +1018,7 @@
   function bcBound() { return bcEls.filter(function (el) { return bcOf(el).state !== UNREALIZED; }); }
 
   // Components of the TV picture (OIPF DAE 7.16.5 AVComponent): video, audio,
-  // subtitles of the HTSP subscription with Component Tag (__HBBTV_FWD.channel.components,
+  // subtitles of the HTSP subscription with Component Tag (channel.components,
   // tvh with HTSP extension). Selecting goes to TVF (this session only).
   function component(c) {
     var o = { componentTag: c.tag, pid: c.index, type: c.kind, encoding: c.enc || '', encrypted: false };
@@ -1180,7 +1070,10 @@
     selectedChanged(el, t.type);
   }
   // TVF: the components of the channel have changed, or which of them is active
+  var compsText = JSON.stringify(channel.components || []);
   window.__tvfComponents = function (list) {
+    if (JSON.stringify(list) === compsText) return;   // the objects that the page has stay the same
+    compsText = JSON.stringify(list);
     function key(all, type, active) {
       return all.filter(function (c) { return c.type === type && (!active || c.__active); }).map(function (c) {
         return [c.pid, c.__sub, c.componentTag, c.language].join('/');
@@ -1322,13 +1215,13 @@
   }
 
   // ---- configuration (OIPF DAE 7.3.2, TS 102 796 A.2.20) ----
-  // languages follow TVF's UI language (__HBBTV_FWD.lang, ISO 639-2), the country is that of the TV
+  // languages follow TVF's UI language (TVF.lang, ISO 639-2), the country is that of the TV
   var configuration = (function () {
-    var f = window.__HBBTV_FWD || {}, l = f.lang || 'deu';
+    var l = TVF.lang || 'deu';
     return {
       preferredAudioLanguage: l, preferredSubtitleLanguage: l, preferredUILanguage: l,
-      preferredAudioLanguage47: f.lang47 || 'de', preferredSubtitleLanguage47: f.lang47 || 'de',
-      countryId: f.country || 'DEU', regionId: 0, subtitlesEnabled: true, audioDescriptionEnabled: false,
+      preferredAudioLanguage47: TVF.lang47 || 'de', preferredSubtitleLanguage47: TVF.lang47 || 'de',
+      countryId: TVF.country || 'DEU', regionId: 0, subtitlesEnabled: true, audioDescriptionEnabled: false,
       timeShiftSynchronized: false, dtt_network_ids: undefined,
       // no identifier of the device for the pages
       deviceId: '#4',
@@ -1336,19 +1229,29 @@
     };
   })();
 
+  // A page that copies its nodes (cloneNode(), innerHTML += ...) has copied the video of the object with them
+  function copies(n) {
+    if (n.localName === 'video' && nativeGetAttr.call(n, 'data-hbbtv-av') !== null && !n.__tvfOf) {
+      nativeRemoveAttr.call(n, 'src');
+      n.load();
+      n.remove();
+    }
+  }
   new MutationObserver(function (ms) {
     for (var i = 0; i < ms.length; i++) {
       var m = ms[i];
       if (m.type === 'attributes') {
-        if (m.target.tagName === 'OBJECT') adopt(m.target);
+        if (m.target.localName === 'object') adopt(m.target);
         continue;
       }
       for (var j = 0; j < m.addedNodes.length; j++) {
         var n = m.addedNodes[j];
         if (n.nodeType !== 1) continue;
-        if (n.tagName === 'OBJECT') adopt(n);
+        if (n.localName === 'object') adopt(n);
         var inner = n.getElementsByTagName ? n.getElementsByTagName('object') : [];
         for (var k = 0; k < inner.length; k++) adopt(inner[k]);
+        copies(n);
+        if (n.querySelectorAll) Array.prototype.forEach.call(n.querySelectorAll('video[data-hbbtv-av]'), copies);
       }
     }
   }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['type', 'data'] });
@@ -1360,8 +1263,17 @@
            tag: reg.tag === null ? -1 : reg.tag, id: reg.id === null ? -1 : reg.id });
   }
   function seFire(reg, status, hex, text) {
-    var ev = { type: 'StreamEvent', name: reg.name, data: hex || '', text: text || '', status: status };
-    try { reg.listener.call(reg.obj, ev); } catch (e) { /* the app's own error */ }
+    var ev = new Event('StreamEvent');
+    var values = { name: reg.name, data: hex || '', text: text || '', status: status, target: reg.obj, currentTarget: reg.obj };
+    for (var n in values) Object.defineProperty(ev, n, { value: values[n], enumerable: true });
+    try {
+      if (typeof reg.listener === 'function') reg.listener.call(reg.obj, ev);
+      else reg.listener.handleEvent(ev);
+    } catch (e) { /* the app's own error */ }
+  }
+  // An object that leaves the channel loses its listeners (TS 102 796 8.2.1.1)
+  function seDrop(el) {
+    for (var i = seRegs.length - 1; i >= 0; i--) if (seRegs[i].obj === el) seRegs.splice(i, 1);
   }
   function seFail(reg, why) {
     seLog(reg, why);
@@ -1453,6 +1365,10 @@
     function setData(el, v) {
       nativeRemoveAttr.call(el, 'data');
       setUrl(el, v);
+      // no type follows: the browser loads the address
+      if (!isAv(el)) later(function () {
+        if (el.__av && !nativeGetAttr.call(el, 'type')) noAv(el);
+      });
     }
     proto.setAttribute = function (n, v) {
       var ln = String(n).toLowerCase();
@@ -1498,16 +1414,19 @@
       configurable: true
     });
     Object.defineProperty(proto, 'error', {
-      get: function () { var a = avOf(this); return a && a.state === 6 ? a.error : undefined; },
+      // still there after the change to the stopped state (TS 102 796 A.2.5.1)
+      get: function () { var a = avOf(this); return a && (a.state === 6 || a.state === 0) ? a.error : undefined; },
       configurable: true
     });
     proto.play = function (speed) { return avPlay(this, speed); };
     proto.seek = function (ms) { return isAv(this) && avSeek(this, ms); };
     // the volume of the TV picture cannot be changed here
     proto.setVolume = function (v) {
+      v = Math.max(0, Math.min(100, Number(v)));
+      if (isNaN(v)) return false;
       if (!isAv(this)) return false;
       var a = av(this);
-      a.volume = Math.max(0, Math.min(100, Number(v)));
+      a.volume = v;
       if (a.video) a.video.volume = a.volume / 100;
       return true;
     };
@@ -1531,7 +1450,10 @@
     proto.COMPONENT_TYPE_AUDIO = 1;
     proto.COMPONENT_TYPE_SUBTITLE = 2;
 
-    proto.getOwnerApplication = function () { return app; };
+    proto.getOwnerApplication = function () {
+      if (managers.indexOf(this) < 0) managers.push(this);
+      return app;
+    };
     // video/broadcast: stop() ends the presentation, bindToCurrentChannel() brings it
     // back, release() gives the picture back to TVF, setChannel(null) makes the app
     // broadcast-independent (then no TV picture at all)
@@ -1577,7 +1499,9 @@
     // event id. StreamEvent objects in the object carousel (dvb: URLs) are not
     // available: status "error", as for an unknown name.
     proto.addStreamEventListener = function (url, name, listener) {
-      if (typeof listener !== 'function') return;
+      if (typeof listener !== 'function' && !(listener && typeof listener.handleEvent === 'function')) return;
+      // only while the object presents the channel or is stopped (TS 102 796 8.2.1.1)
+      if (!isBc(this) || (bcOf(this).state !== PRESENTING && bcOf(this).state !== STOPPED)) return;
       var reg = { obj: this, url: String(url), name: String(name), listener: listener, tag: null, id: null,
                   bound: false, fired: 0 };
       for (var i = 0; i < seRegs.length; i++) {
@@ -1606,18 +1530,48 @@
       }
     };
     // application/oipfCapabilities
-    // HEVC up to UHD (TV with a UHD panel, __HBBTV_FWD.uhd): the profile names of the
+    // HEVC up to UHD (TV with a UHD panel, TVF.uhd): the profile names of the
     // TV's own HbbTV browser (libHbbtv2Plugin) and its video_display_format - apps
     // such as ZDF only offer UHD to devices whose capabilities name them
     var HEVC_CAPS = (function () {
       var x = '';
-      ['MP4_HEVC_HD_25_8_HEAAC_EBUTTD', 'MP4_HEVC_HD_25_10_HEAAC_EBUTTD', 'MP4_HEVC_UHD_25_HEAAC_EBUTTD'].forEach(function (n) {
-        x += '<video_profile name="' + n + '" type="video/mp4"/>' +
-             '<video_profile name="' + n + '" type="video/mp4" transport="dash"/>';
+      ['HEAAC', 'E-AC3'].forEach(function (audio) {
+        ['HD_25_8', 'HD_25_10', 'UHD_25'].forEach(function (n) {
+          n = '<video_profile name="MP4_HEVC_' + n + '_' + audio + '_EBUTTD" type="video/mp4"';
+          x += n + '/>' + n + ' transport="dash"/>';
+        });
       });
       return x + '<video_display_format width="3840" height="2160" frame_rate="50" bit_depth="10" colorimetry="bt709 bt2020"/>';
     })();
     window.__HBBTV_HEVC_CAPS = HEVC_CAPS;
+    // H.264 in MP4 or DASH; more: further attributes.
+    var avcCaps = window.__HBBTV_AVC_CAPS = function (dash, more) {
+      var x = '';
+      ['HEAAC', 'E-AC3'].forEach(function (audio) {
+        ['SD', 'HD'].forEach(function (size) {
+          x += '<video_profile name="MP4_AVC_' + size + '_25_' + audio + '" type="video/mp4"' +
+               (dash ? ' transport="dash"' : '') + (more || '') + '/>';
+        });
+      });
+      return x;
+    };
+    // The document of TS 102 796 10.2.4.7 with what works here. drm.js uses it, too. Missing are the
+    // profiles with MPEG-2 transport streams, and the synchronisation.
+    var UHD = !!TVF.uhd;
+    var capsXml = window.__HBBTV_CAPS_XML = function (options, audio, video) {
+      return '<profilelist xmlns="urn:hbbtv:config:oitf:oitfCapabilities:2017-1">' +
+        '<ui_profile name="OITF_HD_UIPROF+DVB_S+TRICKMODE' + options + '"><ext>' +
+        '<parentalcontrol schemes="dvb-si">true</parentalcontrol><clientMetadata type="dvb-si">true</clientMetadata>' +
+        '<temporalClipping/><pointer>true</pointer></ext></ui_profile>' +
+        audio.map(function (a) { return '<audio_profile name="' + a + '"/>'; }).join('') + video +
+        '<html5_media>true</html5_media>' +
+        (TVF.inches > 0 ? '<display_size width="' + Math.round(TVF.inches * 2.54 * 16 / Math.sqrt(337)) + '" height="' +
+          Math.round(TVF.inches * 2.54 * 9 / Math.sqrt(337)) + '" measurement_type="built-in"/>' : '') +
+        ['video:25_Hz_H.264_AVC_HDTV_IRD'].concat(UHD ? ['video:50_Hz_HEVC_HDTV_10-bit_IRD', 'video:HEVC_UHDTV_IRD'] : [],
+          'audio:MPEG-1_and_MPEG-2_backwards_compatible', 'audio:AC-3_and_enhanced_AC-3', 'audio:MPEG-4_AAC_family')
+          .map(function (b) { return '<broadcast>urn:dvb:broadcast:ird:' + b + '</broadcast>'; }).join('') +
+        '</profilelist>';
+    };
     // the base profile and the options in the name of its ui_profile (TS 102 796 10.2.4.8)
     proto.hasCapability = function (c) {
       var ui = this.xmlCapabilities.getElementsByTagName('ui_profile')[0].getAttribute('name').split('+');
@@ -1629,20 +1583,16 @@
         get: function () {
           if (!caps)
             caps = new DOMParser().parseFromString(
-              '<profilelist><ui_profile name="OITF_HD_UIPROF+DVB_S+TRICKMODE"><ext><parentalcontrol schemes="dvb-si">true</parentalcontrol>' +
-              '<clientMetadata type="dvb-si">true</clientMetadata></ext></ui_profile><audio_profile name="MPEG1_L3" type="audio/mpeg"/>' +
-              '<video_profile name="MP4_AVC_SD_25_HEAAC" type="video/mp4"/><video_profile name="MP4_AVC_HD_25_HEAAC" type="video/mp4"/>' +
-              '<video_profile name="MP4_AVC_SD_25_HEAAC" type="video/mp4" transport="dash"/>' +
-              '<video_profile name="MP4_AVC_HD_25_HEAAC" type="video/mp4" transport="dash"/>' +
-              (window.__HBBTV_FWD && window.__HBBTV_FWD.uhd ? HEVC_CAPS : '') +
-              '</profilelist>', 'text/xml');
+              capsXml('', ['MPEG1_L3" type="audio/mpeg', 'HEAAC" type="audio/mp4', 'MP4_HEAAC" type="audio/mp4" transport="dash',
+                           'MP4_E-AC3" type="audio/mp4', 'MP4_E-AC3" type="audio/mp4" transport="dash'],
+                      avcCaps(true) + avcCaps(false) + (UHD ? HEVC_CAPS : '')), 'text/xml');
           return caps;
         }, configurable: true
       });
       // There is one decoder, it is free once the TV picture is stopped and no video plays (A.2.30)
       var decodes = function (uhd) {
         var stopped = independent || bcEls.some(function (el) { return bcOf(el).state === STOPPED; });
-        return stopped && !mediaOn && (!uhd || (FWD && window.__HBBTV_FWD.uhd)) ? 1 : 0;
+        return stopped && !mediaOn && (!uhd || TVF.uhd) ? 1 : 0;
       };
       Object.defineProperty(proto, 'extraSDVideoDecodes', { get: function () { return decodes(false); }, configurable: true });
       Object.defineProperty(proto, 'extraHDVideoDecodes', { get: function () { return decodes(false); }, configurable: true });
@@ -1712,20 +1662,33 @@
   // The page's own background stays as it is. The view beneath it is transparent, so the TV
   // picture shows wherever the page does not paint; an application that wants to see it says so
   // in its style sheet (TS 102 796, 5.3.3.1).
-  document.addEventListener('DOMContentLoaded', function () {
-    // include a keyset already set during loading (otherwise all keys apply)
-    post({ type: 'hbbtv-loaded', url: String(window.location.href), keyset: keysSet ? keyValue : null,
-          pointer: pointer });
+  // What follows is about the page as a whole, not about its frames.
+  if (TOP) post({ type: 'hbbtv-page' });
+  if (TOP) document.addEventListener('DOMContentLoaded', function () {
+    post({ type: 'hbbtv-loaded', url: String(window.location.href), pointer: pointer });
   });
   // The objects of the page before are gone. If the new one has not taken the picture when it
   // is loaded, it is TVF's again - also after a stop() of the page before.
-  window.addEventListener('load', function () {
-    var taken = bcEls.some(function (el) { return bcOf(el).state !== UNREALIZED; });
-    if (!independent && !taken) post({ type: 'hbbtv-broadcast', on: true, why: 'new page' });
+  function each(name, args) {   // in the frames of this origin
+    var any = false;
+    for (var i = 0; i < window.frames.length; i++) {
+      try { any = window.frames[i][name].apply(null, args) || any; } catch (e) { /* a foreign frame, or none of ours */ }
+    }
+    return any;
+  }
+  window.__tvfTaken = function () {
+    return bcEls.some(function (el) { return bcOf(el).state !== UNREALIZED; }) || each('__tvfTaken', []);
+  };
+  // TVF only speaks to the top document
+  ['__tvfMoved', '__tvfChannel', '__tvfBC', '__tvfComponents', '__tvfProgrammes', '__tvfSE'].forEach(function (name) {
+    var here = window[name];
+    window[name] = function () {
+      here.apply(null, arguments);
+      each(name, arguments);
+    };
   });
-  // the page is being left: if a page without the polyfill follows (https - the
-  // polyfill cannot get in there, and only there is DRM/EME available), it gets
-  // the real keys
-  window.addEventListener('pagehide', function () { post({ type: 'hbbtv-unload' }); });
-  window.close = function () { post({ type: 'hbbtv-exit' }); };
+  if (TOP) window.addEventListener('load', function () {
+    if (!independent && !window.__tvfTaken()) post({ type: 'hbbtv-broadcast', on: true, why: 'new page' });
+  });
+  if (TOP) window.close = function () { post({ type: 'hbbtv-exit' }); };
 })();

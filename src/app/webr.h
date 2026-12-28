@@ -57,6 +57,7 @@ void webr_user_script(const char *js);
 void webr_clear_user_scripts(void);
 void webr_eval(const char *js); /* in the main frame, the result is discarded */
 void webr_visible(int on);
+void webr_focus(int on); /* input focus: the window gets its focus and blur events */
 
 /* Texture with the most recently reported image (size as at start), NULL before
  * the first image */

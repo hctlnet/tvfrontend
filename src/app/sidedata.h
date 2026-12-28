@@ -37,8 +37,12 @@ int sidedata_stream_event_next(sidedata_stream_event *ev);
 /* current subscription has teletext */
 int sidedata_has_teletext(void);
 
-/* version of the AIT the subscription has delivered, -1 = none yet */
-int sidedata_ait_version(void);
+/* the AIT of the subscription: another number for each complete one, also when the service
+ * has none; 0 = not known (nothing subscribed, or its sections are still coming).
+ * local:ttx/hbbtv: {"apps": [{org, app, control, priority, name, url, carousel, bound (to the
+ * service), teletext, timeshift (may run in it), unsupported}]} */
+int sidedata_ait_serial(void);
+
 /* the RadioText of the channel (RDS; DAB: its dynamic label) into out, UTF-8;
  * 1 = there is one */
 #define RADIOTEXT_MAX 400 /* a dynamic label of DAB: 128 characters in UTF-8 */
