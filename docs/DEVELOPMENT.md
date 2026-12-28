@@ -448,6 +448,10 @@ blocks http scripts on https pages (mixed content).
 segments one by one and is renewed less often than the delay it suggests. Otherwise the
 player reaches the end of the list and stands still until the next manifest arrives.
 
+For the pages the relay is an HTTP proxy. It asks the servers to keep the connection open, as a
+browser does, and finds the end of an answer itself (length, chunks). There are servers that cut
+their files short after a request with `Connection: close`.
+
 The same relay (`src/net/relay.c`) fetches media and licences for LG's own player, which
 cannot use a proxy (`/r/<key>/...`, `/l/<key>/...`). The key is different after every start
 and only valid for one server, and only TVF hands out such addresses. The relay refuses such a request
@@ -548,7 +552,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `tools/tsprobe.c` | Check the TS part on a PC (file or URL) |
 | `tools/rdstest.c` | Check the RDS part on a PC: label, TP/TA and slides of the RDS streams of a TS file |
 | `tools/tatest.c` | Check when a traffic announcement switches the station and back (`src/app/ta.c`) |
-| `tools/relaytest.c` | Check on a PC what the relay hands out, and to whom (`src/net/relay.c`) |
+| `tools/relaytest.c` | Check on a PC what the relay hands out, to whom, and where an answer ends (`src/net/relay.c`) |
 | `tools/cdmtest.cpp` | Check on a PC how the CDM host works with a Widevine library like the one of webOS 4 (`src/app/cdm.cpp`) |
 | `tools/uitest` | Render the UI on a PC (PNG), without SDL/TV |
 | `tools/webmedia-test` | Test bench for the WebKit media server and CDM host |
