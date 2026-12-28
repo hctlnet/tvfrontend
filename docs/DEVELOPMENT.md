@@ -223,6 +223,8 @@ With TVF's renderer (`features`: `video-hole`) the `video/broadcast` object carr
 backgrounds of elements that are not its ancestors too (Anixe's film list hid the picture
 before). The plugin objects stay hidden by CSS, the broadcast object not (an invisible element
 punches no hole). Older bundles: the clip-path / background approximation in `polyfill.js`.
+The page's own `html` and `body` backgrounds stay as they are: the web view beneath them is
+transparent, and a page that paints a colour means it (a catalogue in black text on white).
 
 The channel object of `video/broadcast` carries the DVB ids (onid, tsid, sid; broadcaster
 apps pick their content by them). A tvh with the HTSP extension sends them in the
