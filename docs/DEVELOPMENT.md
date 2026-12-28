@@ -416,10 +416,10 @@ the server has the calls for:
 | Area | tvheadend | What it does |
 |---|---|---|
 | Tuners | any | what each tuner receives and for whom, C/N, level, data rate, errors; OK shows one large, with the last 60 seconds of a tuner that is held for it (Satfinder) or the last 5 minutes otherwise |
-| Networks and scan | any | networks, their transponders and services; scan of a network, a transponder or all failed ones, with the progress; OK on a service plays it, green makes a channel of it |
+| Networks and scan | any | networks, their transponders and services; scan of a network, a transponder or all failed ones, with the progress; OK on a service plays it, green makes a channel of it; networks are created, changed and deleted, and assigned to tuners |
 | Blind scan | our tvheadend fork | the spectrum of the last blind scan with the carriers and the transponders of the network, a new blind scan, tuning of carriers that are not in the network, and a live view for aligning a dish |
 | LNB alignment | our tvheadend fork | the frequency error of an LNB, measured with one reference transponder in each band |
-| Dish | any | where the dish points and turns to; needs the address of the positioner |
+| Dish | any | where the dish points and turns to, its stored places, and setting up a new satellite; needs the address of the positioner |
 
 Nothing that takes a tuner or can turn the dish starts without a question, and the question
 says who is receiving something from the server at the moment. Until its window is there,
@@ -440,16 +440,16 @@ tuner reaches their satellite; that is only a number at the top. The difference 
 tvheadend's subscription `scan` (networks) and `scan_state` 3 (transponders). A scan started on
 the page that gets no tuner says that it waits for one.
 
-Keys of the page: up/down select, OK or right goes in, Back or left goes out, channel +/-
-turn a page. The colour keys are shown at the bottom: on the tuners red resets the error
-counters; on the transponders red holds a tuner on the selected one (Satfinder), green
-scans, yellow filters, blue shows the place in the spectrum; blue on a network opens its
-spectrum. In the spectrum left/right select a carrier, up/down the polarisation, channel
-+/- zoom, blue shows everything, green goes to the next carrier that is not in the network,
-OK lists what can be done with it, red starts or stops a blind scan and yellow opens the
-live view. In the live view left/right move, up/down change the width, channel +/- go to
-the next transponder, yellow changes the polarisation, green switches the C/N on or off and
-red forgets the best values.
+Keys of the page: up/down select, OK or right goes in, Back or left goes out, channel +/- turn
+a page. The colour keys are shown at the bottom: on the tuners red resets the error counters;
+on the transponders red holds a tuner on the selected one (Satfinder), green scans, yellow
+filters, blue shows the place in the spectrum; blue on a network opens its spectrum, yellow
+creates a network, red changes or deletes the selected one. In the spectrum left/right select a
+carrier, up/down the polarisation, channel +/- zoom, blue shows everything, green goes to the
+next carrier that is not in the network, OK lists what can be done with it, red starts or stops
+a blind scan and yellow opens the live view. In the live view left/right move, up/down change
+the width, channel +/- go to the next transponder, yellow changes the polarisation, green
+switches the C/N on or off and red forgets the best values.
 
 - `src/net/tvhapi.c`: the API calls (JSON, answers on the main thread). An error is one of
   `noaccess`, `unknown` (the server does not have the call), `refused`, `offline`.
@@ -466,9 +466,48 @@ red forgets the best values.
   keeps the transponders of its last viewer tuned for half a minute.
   Through Unicable a tuner only gets a user band: the server names the widest window in
   `span_max`, and the page offers no wider one. A server without this value has no limit.
-- `src/ui/dish.c`: the positioner, read only (`GET /api/status`, `GET /api/satellites`). While
-  the dish turns, a small picture of it lies above the live picture that waits for it, and
-  above a scan.
+- `src/ui/dish.c`: the positioner: its state (`GET /api/status`), its stored places
+  (`GET /api/satellites`), and the commands (`POST /api/goto`, `/api/stop`, `/api/satellite`,
+  `/api/satellite/delete`). While the dish turns, a small picture of it lies above the live
+  picture that waits for it, and above a scan.
+- `src/ui/setup.c`: the pages that change something, described below. `src/net/tvhconf.c`
+  reads the tree of the tuners (`hardware/tree`) and changes what a tuner receives.
+
+### Networks, places of the dish, new satellites
+
+- **A network** (yellow or red on the networks): only what was changed is sent. A list of
+  transponders to begin with is offered if the server has any (`dvb/scanfile/list`). "Received
+  through" lists every place a tuner can receive a network through: the tuner itself, the ports
+  of a Unicable switch, the positions of an advanced satellite configuration. OK adds or takes
+  away the network; green makes a new position like the selected one, if the positioner has a
+  stored place for the satellite.
+- **A new position** (`tvhconf_copy`) takes an unused one ("Position #n") or makes the list one
+  longer, then copies switch, LNB with its correction, and rotor from the position it is to be
+  like. The network is entered and the position enabled only in the last step, so that a copy
+  that breaks off receives nothing.
+- **A position that is given up** (`tvhconf_free`, offered when its only network is deleted) stays
+  in the list as an unused one, switched off. The list is never made shorter: tvheadend takes away
+  the position added last then, and `hardware/tree`, which is sorted by name, does not tell which
+  one that is.
+- **Stored places** (OK on the dish): turn there and adjust in steps of 1 to 25 counts, store,
+  rename, delete. Storing over a place shows the counts so far and now, and keeps the
+  polariser angles of the place: the positioner would replace them by its defaults. It stores
+  only while the dish stands still. A deleted place can be put back until the page is closed.
+- **New satellite** (first row there) asks for the position in the sky and proposes the rest: a
+  free number between those of the neighbours (else any free one, even ones first), and the
+  tuner position nearest to it as the one to be like. The positioner works out where to turn;
+  the dish is then adjusted by hand. Only the last question stores and creates anything: first
+  the place, then the network, then the position of the tuner. If a step fails, the page says
+  what was done, and the next try goes on from there. Afterwards a blind scan is offered.
+- **The live view while adjusting** (blue, our tvheadend fork) uses the network of the place, or for a
+  new satellite the network it is to be like: only the switch and the LNB matter, the dish stays
+  where it is. Without known transponders it shows the level of the strongest signal in the
+  window above the lowest instead of the C/N.
+- **Deleting** a network or a place takes two questions, each with "Cancel" selected. The first
+  says what goes with it, the second is the confirmation.
+- tvheadend remembers where it sent the dish and does not send it there again. It does not
+  notice when TVF turns the dish, so the page says so when it is left. After a live view
+  tvheadend sends the dish in any case.
 
 The transponder list shows the C/N of the last scan, with our tvheadend fork for each way (fixed
 dish / motor); a value in brackets was measured without a FEC lock. "Nothing found" and "no
@@ -482,8 +521,9 @@ networks, scans, a blind scan, a dish that turns), so nothing has to be received
         ./build/uitest ../../res grid.json shots/a server wait:900 shot DOWN RIGHT OK wait:900 shot
 
 Its header lists the variants: a plain tvheadend, a user without rights, a login, nobody
-receiving, a second tuner that is busy at first, transponders that no tuner can scan. The step `live:1` of uitest makes the live
-picture one that takes a tuner.
+receiving, a second tuner that is busy at first, transponders that no tuner can scan, a step of
+the setup that is refused, a positioner that is not sure of its position. The step `live:1` of
+uitest makes the live picture one that takes a tuner.
 
 ## Kore (Kodi remote)
 
@@ -724,9 +764,9 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 |---|---|
 | `src/app` | `main.c` (event loop, keys, pointer, wheel, foreground/background, settings defaults), `tvsrc.c` (channels, EPG, live via HTSP), `tvrec.c` (recordings/timers/positions via HTSP), `recplay.c` (recording playback), `recindex.c` (time→byte from PCR samples), `tshift.c` (timeshift), `sidedata.c` (teletext/subtitle/AIT memory of the HTSP subscription), `pmtinfo.c` (teletext subtitle pages from the PMT), `tvhstat.c` (reception info from the live subscription), `kodi.c` (Kodi JSON-RPC for Kore and Home Assistant, with `src/net/mdns.c`), `luna.c` (system services via libhelpers), `keys_sdl.c`, `debugctl.c` (test commands); HbbTV: `webr.c` (WebKit renderer process), `hbbweb.c` (HbbTV session, keys), `hbbtv.c` (entry rewrites, `res/hbbtv/entry.json`), `egress.c` (proxy rules), `hbbmedia.c` (media via media.js), `hbbdrm.c` (OIPF DRM agent), `webmedia.c` (media server for WebKit's own playback), `webdrm.c`/`cdm.cpp` (EME: CDM host for the TV's DRM modules), `cdmtest.c`, `drmdebug.c` (build option) |
 | `src/player` | TS demuxer, Starfish binding (`smp_api.cpp`, ACB on webOS 4), HTSP and HTTP feeders, HLS, MP2→PCM |
-| `src/net` | HTSP (`htsp.c`: one connection, subscription routing; `htsmsg.c`), HTTP client (Digest, chunked, Range, TLS, proxy), `fetch.c` (asynchronous GETs), `tvhapi.c` (tvheadend's HTTP API), `muxhold.c` (holds a tuner on a transponder), `relay.c` (local proxy for WebKit), `mpdtime.c` (DASH manifests without a start time), `mdns.c`, MD5, SHA-1 |
+| `src/net` | HTSP (`htsp.c`: one connection, subscription routing; `htsmsg.c`), HTTP client (Digest, chunked, Range, TLS, proxy), `fetch.c` (asynchronous GETs and POSTs of forms), `tvhapi.c` (tvheadend's HTTP API), `tvhconf.c` (what the tuners receive), `muxhold.c` (holds a tuner on a transponder), `relay.c` (local proxy for WebKit), `mpdtime.c` (DASH manifests without a start time), `mdns.c`, MD5, SHA-1 |
 | `src/core` | Log, `prefs.c` (settings file), `i18n.c` (UI translations), `ttxdec.c`/`dvbsubdec.c` (teletext and DVB subtitle decoders) |
-| `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `osk.c` (on-screen keyboard), `search.c`, `server.c`/`spectrum.c`/`dish.c` (reception and scan), `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
+| `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `osk.c` (on-screen keyboard), `search.c`, `server.c`/`setup.c`/`spectrum.c`/`dish.c` (reception and scan), `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
 | `third_party` | LVGL (submodule), cJSON, minimp3, stb, Chromium CDM headers |
 | `res/fonts` | Lato (OFL), Bedstead (CC0, teletext) |
 | `res/skins` | the skins: look and layout of the screens as JSON, with their fonts (`src/ui/skin.c`, [SKINS.md](SKINS.md)) |

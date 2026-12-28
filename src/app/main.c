@@ -3425,7 +3425,7 @@ int main(int argc, char *argv[]) {
         cfg_get("dish.addr", addr, sizeof(addr));
         dish_init(addr);
         static const server_actions sva = {reception_play, svl_add_channel, settings_return, reception_live_on,
-                                           reception_live_hold};
+                                           reception_live_hold, tv_keyboard};
         server_init(&sva); /* above the settings; the selection window comes to the front by itself */
     }
     saver_init(); /* topmost */

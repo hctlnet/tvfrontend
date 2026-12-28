@@ -11,6 +11,7 @@
 #include "spectrum.h"
 
 #include "cJSON.h"
+#include "dish.h"
 #include "i18n.h"
 #include "keys.h"
 #include "log.h"
@@ -119,11 +120,19 @@ static struct {
     int over, have_over, best_over;
     char status[200];
 } live;
+/* the live view was opened for turning the dish */
+static struct {
+    int on, own;
+    int wait; /* it begins once the transponders are there: they tell the frequency */
+    int hand; /* the arrows turn the dish, not the window */
+} turn;
+
 static const int SPANS[] = {10, 20, 40, 60, 100, 200}; /* MHz */
 #define N_SPANS 6
 
 static void render(void);
 static void live_stop(void);
+static void turn_over(void);
 
 static const cJSON *jget(const cJSON *o, const char *k) { return cJSON_GetObjectItemCaseSensitive(o, k); }
 static double jnum(const cJSON *o, const char *k) {
@@ -592,6 +601,22 @@ static void carrier_line(const item *t, int p, char *out, size_t n) {
 
 static int bs_running(void) { return !strcmp(bs_state, "running"); }
 
+static void turn_texts(void) {
+    if (!turn.on || !live.shown) return;
+    const dish_state *d = dish_get();
+    char lon[24];
+    dish_lon_text(d->lon, lon, sizeof(lon));
+    if (d->known)
+        skin_fmt(v, "title", "%s  \xC2\xB7  %s  \xC2\xB7  %d / %d%s", _("Live view"), lon, d->x, d->y, d->turning ? "  \xE2\x80\xA6" : "");
+    if (turn.hand)
+        skin_fmt(v, "foot", "%s  \xC2\xB7  %s  \xC2\xB7  %s", _("Left east, right west, up north, down south"), _("OK arrows for the frequency"),
+                 _("Back ends it"));
+    else
+        skin_fmt(v, "foot", "%s  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  %s", _("Left/right frequency"), _("Up/down width"),
+                 _("OK arrows turn the dish"), _("Back ends it"));
+    skin_fmt(v, "k.blue", dish_step_size() == 1 ? _("Step: %d count") : _("Step: %d counts"), dish_step_size());
+}
+
 static void render_live(void) {
     char b[64], c[32];
     skin_int(v, "live", live.shown);
@@ -738,9 +763,10 @@ static void render(void) {
         skin_fmt(v, "foot", "%s  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  %s", _("Left/right frequency"), _("Up/down width"),
                  _("CH+/- carrier"), _("Back ends it"));
         skin_str(v, "k.red", _("Forget the best"));
-        skin_str(v, "k.green", live.lock ? _("C/N off") : _("C/N by a second tuner"));
+        skin_str(v, "k.green", turn.on && live.car_khz <= 0 ? "" : live.lock ? _("C/N off") : _("C/N by a second tuner"));
         skin_str(v, "k.yellow", _("Polarisation"));
-        skin_str(v, "k.blue", "");
+        if (!turn.on) skin_str(v, "k.blue", "");
+        turn_texts();
     } else {
         skin_fmt(v, "foot", "%s  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  %s", _("Left/right carrier"), _("Up/down polarisation"),
                  _("CH+/- zoom"), _("OK options"));
@@ -825,6 +851,8 @@ static void on_progress(void *user, const cJSON *j, const char *err) {
     render();
 }
 
+static void turn_start(void);
+
 static void on_muxes(void *user, const cJSON *j, const char *err) {
     if ((unsigned) (uintptr_t) user != gen || !vis) return;
     if (err) {
@@ -855,7 +883,11 @@ static void on_muxes(void *user, const cJSON *j, const char *err) {
         m->nchn = (int) jnum(e, "num_chn");
         busy |= m->state == 1 || m->state == 3;
     }
-    due_mux = busy ? lv_tick_get() + 2000 : 0;
+    due_mux = busy && !(turn.on && !turn.own) ? lv_tick_get() + 2000 : 0;
+    if (turn.wait) {
+        turn_start();
+        return;
+    }
     items_make();
     range_make();
     window_follow();
@@ -1105,7 +1137,8 @@ static void on_live(void *user, const cJSON *j, const char *err) {
         live.on = 0;
         live.shown = 0;
         live.have_run = 0;
-        render();
+        if (turn.on) turn_over();
+        else render();
         return;
     }
     int first = !live.have_run;
@@ -1182,14 +1215,19 @@ static void sweep(const cJSON *m) {
 
     /* the noise: the lowest tenth of the window; of a window its carrier fills that would be the carrier itself */
     int *s = malloc(sizeof(int) * (size_t) live.n);
-    double noise = 0, car;
+    double noise = 0, car = 0;
     if (!s) return;
     memcpy(s, live.level, sizeof(int) * (size_t) live.n);
     qsort(s, (size_t) live.n, sizeof(int), cmp_int);
     noise = s[live.n / 10];
+    int top = s[live.n - 1 - live.n / 50]; /* (without the peaks of the noise) */
     float lo = (float) s[0] / 100, hi = (float) s[live.n - 1] / 100;
     free(s);
     live.have_over = live.car_khz > 0 && live.span > occupied(live.car_sr) * 1.15 && band_mean(live.car_khz, live.car_sr * 0.4 / 1000, &car) > 0;
+    if (turn.on && live.car_khz <= 0) { /* nothing is known here: the strongest there is, to turn the dish by */
+        car = top;
+        live.have_over = 1;
+    }
     if (live.have_over) {
         live.over = (int) (car - noise);
         if (!live.best_over || live.over > live.best_over) live.best_over = live.over;
@@ -1227,7 +1265,7 @@ static void sweep(const cJSON *m) {
         if (!live.have_best || live.cnr > live.best_cnr) live.best_cnr = live.cnr;
         live.have_best = 1;
     }
-    if (!live.lock) live.status[0] = 0;
+    if (!live.lock || live.car_khz <= 0) live.status[0] = 0;
     else if (!strcmp(st, "locked")) snprintf(live.status, sizeof(live.status), "%s %s", _("Lock:"), jstr(k, "found"));
     else if (!strcmp(st, "lost")) snprintf(live.status, sizeof(live.status), "%s", _("The lock is lost"));
     else if (!strcmp(st, "searching") || !strcmp(st, "waiting")) snprintf(live.status, sizeof(live.status), "%s", _("Second tuner searches"));
@@ -1259,7 +1297,8 @@ static void on_comet(void *user, const cJSON *j, const char *err) {
         snprintf(t, sizeof(t), jstr(m, "error")[0] ? _("The live view ended: %s") : _("The live view ended"), jstr(m, "error"));
         note(t);
         live.on = live.shown = live.have_run = 0;
-        render();
+        if (turn.on) turn_over();
+        else render();
         return;
     }
     if (any) {
@@ -1290,6 +1329,7 @@ static void live_changed(double center, double span, int p, int relock) {
 static void live_begin(const char *path) {
     int k = 0;
     while (k < N_SPANS - 1 && SPANS[k] * 1000.0 < occupied(asked.sr) * 1.5) k++;
+    if (!asked.sr && turn.on) k = N_SPANS - 2; /* (nothing is known of the satellite: something has to be found first) */
     live_data_free();
     memset(&live, 0, sizeof(live));
     live.shown = live.on = 1;
@@ -1300,6 +1340,46 @@ static void live_begin(const char *path) {
     mt_log("[spectrum] live view of %s", net_name);
     live_ask(0);
     render();
+}
+
+/* where the live view for turning the dish begins: at the widest carrier that was received, or in the middle of those of
+ * the other network, which are not to be seen here */
+static void turn_start(void) {
+    const mux *best = NULL;
+    turn.wait = 0;
+    items_make();
+    range_make();
+    memset(&asked, 0, sizeof(asked));
+    asked.khz = (full0 + full1) / 2;
+    for (int i = 0; i < nmux && turn.own; i++) {
+        const mux *m = &muxes[i];
+        if (!m->sub && m->enabled && m->result == 1 && (!best || m->sr > best->sr)) best = m;
+    }
+    if (best) {
+        asked.khz = best->khz;
+        asked.sr = best->sr;
+        asked.pol = best->pol;
+    } else if (!turn.own) {
+        double d = 1e12, mid = asked.khz;
+        for (int i = 0; i < nmux; i++) /* (a band with a gap has no transponder in the middle) */
+            if (!muxes[i].sub && fabs(muxes[i].khz - mid) < d) {
+                d = fabs(muxes[i].khz - mid);
+                asked.khz = muxes[i].khz;
+                asked.pol = muxes[i].pol;
+            }
+        nmux = 0;
+        items_make();
+    }
+    loaded = 1;
+    live_begin("rotor");
+}
+
+/* the live view for turning the dish is over: back to the page it came from, with what was noted */
+static void turn_over(void) {
+    char t[256];
+    snprintf(t, sizeof(t), "%s", skin_get(v, "note"));
+    spectrum_close();
+    if (t[0]) server_note(t);
 }
 
 static void on_live_way(void *user, int i) {
@@ -1346,7 +1426,24 @@ static void live_step(int d) { /* to the next carrier */
     if (best) live_changed(best, live.span, live.pol, 1);
 }
 
+static void on_step(void *user, const char *err) {
+    (void) user;
+    if (vis && err) note(err);
+}
+
+static int turn_key(int key) {
+    int east = key == KEY_LEFT ? 1 : key == KEY_RIGHT ? -1 : 0, north = key == KEY_UP ? 1 : key == KEY_DOWN ? -1 : 0;
+    if (key == KEY_BACK) spectrum_close();
+    else if (key == KEY_OK) turn.hand = !turn.hand;
+    else if (key == KEY_BLUE) dish_step_next();
+    else if (turn.hand && (east || north)) dish_step(east, north, on_step, NULL);
+    else return 0;
+    if (vis) turn_texts();
+    return 1;
+}
+
 static void live_key(int key) {
+    if (turn.on && turn_key(key)) return;
     int k = 0;
     while (k < N_SPANS - 1 && SPANS[k] * 1000.0 < live.span) k++;
     switch (key) {
@@ -1488,6 +1585,7 @@ int spectrum_pointer(int ev, int x, int y) {
 }
 
 void spectrum_wheel(int dir) {
+    if (vis && turn.on && turn.hand) return; /* (not the dish) */
     if (vis) spectrum_key(live.shown ? (dir > 0 ? KEY_UP : KEY_DOWN) : dir > 0 ? KEY_CH_UP : KEY_CH_DOWN);
 }
 
@@ -1545,7 +1643,7 @@ void spectrum_init(void) {
     lv_timer_create(tick, TICK_MS, NULL);
 }
 
-void spectrum_open(const char *uuid, const char *name, const char *ways, unsigned khz, char p) {
+static void open_for(const char *uuid, const char *name, const char *ways, unsigned khz, char p) {
     snprintf(net_id, sizeof(net_id), "%s", uuid);
     snprintf(net_name, sizeof(net_name), "%s", name);
     snprintf(net_ways, sizeof(net_ways), "%s", ways);
@@ -1567,11 +1665,28 @@ void spectrum_open(const char *uuid, const char *name, const char *ways, unsigne
     server_front(0);
     skin_show(v, 1);
     skin_front(v);
+    memset(&turn, 0, sizeof(turn));
     render();
     load_muxes();
-    load_result();
     mt_log("[spectrum] %s", net_name);
 }
+
+void spectrum_open(const char *uuid, const char *name, const char *ways, unsigned khz, char p) {
+    open_for(uuid, name, ways, khz, p);
+    load_result();
+}
+
+void spectrum_turn(const char *uuid, const char *name, int own) {
+    open_for(uuid, name, "rotor", 0, 0);
+    turn.on = turn.wait = turn.hand = 1;
+    turn.own = own;
+}
+
+void spectrum_scan(void) {
+    if (vis) bs_ask();
+}
+
+void spectrum_dish_changed(void) { turn_texts(); }
 
 void spectrum_close(void) {
     if (!vis) return;
@@ -1579,6 +1694,7 @@ void spectrum_close(void) {
     vis = 0;
     gen++;
     due_state = due_mux = 0;
+    turn.on = 0;
     skin_show(v, 0);
     server_front(1);
     for (int i = 0; i < 2; i++) pol_free(&pd[i]);
@@ -1586,6 +1702,10 @@ void spectrum_close(void) {
 
 void spectrum_pause(int on) {
     paused = on;
+    if (on && vis && turn.on) {
+        spectrum_close();
+        return;
+    }
     if (vis) sweep_show();
     if (!on || !vis || !live.on) return;
     live_stop();

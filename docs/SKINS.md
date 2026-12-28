@@ -325,7 +325,10 @@ how far it is), and `done` (a scan has ended: what came out).
   `sig.lvl`, `sig.lvl_u`, `sig.cn_bar`, `sig.lvl_bar` (0-1000), `sig.best`,
   `sig.need`, `sig.state`, and the boxes `scope.cn` and `scope.lvl` for the graphs.
 - `dish` (the dish is shown, in the box `sky`): `dish.at`, `dish.lon`,
-  `dish.state`, `dish.sub`, `dish.on`.
+  `dish.state`, `dish.sub`, `dish.on`, `dish.adjust` (it is turned by hand: `d2` and `d3`
+  are shown as well).
+- `edit` (something is typed) with `edit.num`, `edit.title`, `edit.text` and the lists
+  `keyrows` and `padrows`, as in the settings.
 
 Spectrum (`spectrum.json`): `title`, `state`, `run`, `run.text`, `run.sub`, `run.bar`, `note`, `msg`, `foot`, `k.red` ...
 `k.blue`, `d1`, `d2`, `d3`; `graphs` (both polarisations, in the boxes `graph.H` and
