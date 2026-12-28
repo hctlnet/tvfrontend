@@ -70,7 +70,8 @@ Live TV, programme guide, recordings, timeshift, teletext and HbbTV – with ver
   server hands on in bursts plays without gaps; and when a live picture runs with next to nothing
   in hand for a few seconds (an internet channel whose source delivers late), TVF holds it for a
   moment and fills up again - one short halt instead of many small ones.
-- **Programme guide** as a time grid or now/next list, with programme details.
+- **Programme guide** as a time grid or now/next list, with programme details and a search in titles
+  and descriptions.
 - **Timeshift**: pause, jump ±30 s, back to live (uses tvheadend's timeshift).
 - **Recordings**: schedule from the guide (also series), browse, resume where you stopped.
 - **Teletext**, teletext and DVB **subtitles**, audio track selection (remembered per channel);
@@ -84,7 +85,10 @@ Live TV, programme guide, recordings, timeshift, teletext and HbbTV – with ver
   grouped by provider, bouquet, name, transponder or programme type, filtered by kind, encryption and
   language. OK plays a service, and it can be made a channel from the list (needs our tvheadend fork,
   [below](#tvheadend-plain-or-our-fork)).
-- **HbbTV** (red button) in a built-in browser, as on a regular HbbTV TV.
+- **HbbTV** (red button) in a built-in browser, as on a regular HbbTV TV: the app of a channel starts
+  with it, and the videos of its pages play with subtitles, the protected ones as well.
+- **Reception**: what the tuners receive and how well, scans of networks and transponders, channels from
+  the services found, and setting up networks, all on the TV instead of in tvheadend's web interface.
 - **Magic Remote**: pointer and scroll wheel, long-press actions.
 - **Phone as remote**: works with the remote app Kore on iOS and Android – TVF shows up
   there by itself.
@@ -148,6 +152,7 @@ additions, built like tvheadend itself. With another tvheadend everything else w
 | Instant zapping from muxes kept warm ([6.](#6-faster-channel-switching-optional)) | the picture comes with the next keyframe |
 | HbbTV stream events (the subtitles of ARD's and ORF's HbbTV players) | no stream events |
 | "Decryption failed" and a red "NO KEY" when a scrambled channel gets no key | "not responding" |
+| Blind scan of a satellite with its spectrum, and a live view of it for aligning a dish (tuner with the Neumo driver) | scans of the transponders that tvheadend knows |
 | The HbbTV proxy per channel in an *internal* channel tag | a *private* tag, which other clients of the user show as a group |
 
 ## What you need
@@ -305,8 +310,8 @@ Open Kore, add a host and pick **TVF** from the list (or enter the TV's IP addre
 You get the channels with now/next (radio channels in Kore's radio section), the programme guide,
 recordings and timers; you can switch
 channels, play and schedule recordings and use the remote pad. Name, ports and an optional password
-are on TVF's settings page. If the TV is in standby, Kore can wake it up (the TV needs *Turn on via
-Wi-Fi/LAN*).
+are on TVF's settings page. If the TV is in standby, Kore can wake it up: enter the MAC address of the
+TV in Kore's settings of the host, and turn on *Turn on via Wi-Fi/LAN* on the TV.
 
 ### Settings
 
@@ -319,8 +324,8 @@ All settings are on the settings page (**hold red**). It opens in the list of it
 | Appearance | Size of the lists, hours the guide shows; OK chooses them with the guide in view |
 | Skin | One for all screens, or another one for a group of them |
 | TVheadend | Server search, address, ports and login, profile for radio, traffic announcements of other stations and their volume, radio stations with an HbbTV app |
-| HbbTV | Internet access of the apps, device identification |
-| Reception | Opens a page for tuners, networks and scans; networks can be created, changed and deleted there. With our tvheadend fork also blind scan and LNB alignment, with a dish positioner also the dish, its stored places and the setup of a new satellite. Needs a tvheadend login with admin rights |
+| HbbTV | Internet access of the apps, device identification, the player for the videos |
+| Reception | Opens a page for tuners, networks and scans; networks can be created, changed and deleted there. With our tvheadend fork also blind scan, with a dish positioner that TVF can control ([developer notes](docs/DEVELOPMENT.md#reception-and-scan)) also the dish, its stored places and the setup of a new satellite. Needs a tvheadend login with admin rights |
 | Kodi remote (Kore) | Name, ports and login |
 | Save | *Save and restart* |
 

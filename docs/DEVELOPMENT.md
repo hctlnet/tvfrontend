@@ -402,8 +402,7 @@ failed" instead of "not responding", with the CA systems and the reception in a 
 line; the banner's decryption box turns red ("NO KEY") with the CA systems below it. The
 picture watchdog retries after 10 s as for any channel without a picture. When tvheadend
 gives up on the descrambler it restarts the service every few seconds: each new start of
-the same channel keeps the reception values, and if the HbbTV start (after 5 s on the
-channel) found no AIT yet, it runs once more as soon as the AIT arrives.
+the same channel keeps the reception values, and the HbbTV app starts when the AIT arrives.
 If TVF cannot reach the server, the message says to hold red for the settings.
 
 ## Reception and scan
@@ -417,8 +416,8 @@ the server has the calls for:
 |---|---|---|
 | Tuners | any | what each tuner receives and for whom, C/N, level, data rate, errors; OK shows one large, with the last 60 seconds of a tuner that is held for it (Satfinder) or the last 5 minutes otherwise |
 | Networks and scan | any | networks, their transponders and services; scan of a network, a transponder or all failed ones, with the progress; OK on a service plays it, green makes a channel of it; networks are created, changed and deleted, and assigned to tuners |
-| Blind scan | our tvheadend fork | the spectrum of the last blind scan with the carriers and the transponders of the network, a new blind scan, tuning of carriers that are not in the network, and a live view for aligning a dish |
-| LNB alignment | our tvheadend fork | the frequency error of an LNB, measured with one reference transponder in each band |
+| Blind scan | our fork | the spectrum of the last blind scan with the carriers and the transponders of the network, a new blind scan, tuning of carriers that are not in the network, and a live view for aligning a dish |
+| LNB alignment | our fork, not in its `main` branch yet | the frequency error of an LNB, measured with one reference transponder in each band |
 | Dish | any | where the dish points and turns to, its stored places, and setting up a new satellite; needs the address of the positioner |
 
 Nothing that takes a tuner or can turn the dish starts without a question, and the question
@@ -499,7 +498,7 @@ switches the C/N on or off and red forgets the best values.
   the dish is then adjusted by hand. Only the last question stores and creates anything: first
   the place, then the network, then the position of the tuner. If a step fails, the page says
   what was done, and the next try goes on from there. Afterwards a blind scan is offered.
-- **The live view while adjusting** (blue, our tvheadend fork) uses the network of the place, or for a
+- **The live view while adjusting** (blue, our fork) uses the network of the place, or for a
   new satellite the network it is to be like: only the switch and the LNB matter, the dish stays
   where it is. Without known transponders it shows the level of the strongest signal in the
   window above the lowest instead of the C/N.
@@ -509,9 +508,9 @@ switches the C/N on or off and red forgets the best values.
   notice when TVF turns the dish, so the page says so when it is left. After a live view
   tvheadend sends the dish in any case.
 
-The transponder list shows the C/N of the last scan, with our tvheadend fork for each way (fixed
-dish / motor); a value in brackets was measured without a FEC lock. "Nothing found" and "no
-lock" are what the receiver reported, not that there is no carrier.
+The transponder list shows the C/N of the last scan, with a server that tells it for each way
+(fixed dish / motor); a value in brackets was measured without a FEC lock. "Nothing found" and
+"no lock" are what the receiver reported, not that there is no carrier.
 
 On a PC `tools/uitest/faketvh.py` stands in for the server and the positioner (made-up
 networks, scans, a blind scan, a dish that turns), so nothing has to be received or turned:
