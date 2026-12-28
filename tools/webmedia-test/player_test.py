@@ -8,6 +8,8 @@ It checks what nobody notices without a TV:
   pipeline has a window of its own there.
 * A pipeline that never starts to play is replaced by a new one, but only if nothing else
   explains why it does not play.
+* The TV takes the decoder of the oldest pipeline when it needs one for another. A video that the
+  page has paused then has to let go of it at once, and gets a new one when it plays again.
 
     sh tools/webmedia-test/build.sh && python3 tools/webmedia-test/player_test.py
 """
@@ -74,10 +76,10 @@ class Stream:
 class Bench(Stream):
     """The media server with its emulated decoder, and one stream to it"""
 
-    def __init__(self, name, seconds, stuck=0, encrypted=False, decode=0):
+    def __init__(self, name, seconds, stuck=0, encrypted=False, decode=0, decoders=2):
         address = "tvf-player-%d-%s" % (os.getpid(), name)
         env = dict(os.environ, TVF_WEBMEDIA_NAME="@" + address, STUCK=str(stuck),
-                   DECODE_MS=str(decode))
+                   DECODE_MS=str(decode), DECODERS=str(decoders))
         self.process = subprocess.Popen([BENCH, str(seconds)], env=env, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True)
         super().__init__(address, name, encrypted)
@@ -208,11 +210,32 @@ def far_target():
     yield "it is loaded without the sound at the target", loads(log) == [("0.000", "9.000")], log
 
 
+def decoder_taken():
+    """The page pauses a video, plays another one, and then goes on with the first. The TV has one decoder"""
+    first = Bench("taken", 9, decoders=1)
+    first.send(play(), video(0, 0, 12))
+    time.sleep(1.5)
+    first.send(play(False))
+    time.sleep(0.3)
+    second = Stream(first.address, "second")
+    second.send(play(), video(0, 100, 6))
+    time.sleep(1.5)
+    second.close()
+    time.sleep(0.5)
+    first.send(play())
+    log = first.log()
+    waits = [float(ms) for ms in re.findall(r"Load\(\) -> ok after (\S+) ms", log)]
+    yield "a paused video gives its decoder to another one at once", len(waits) == 3 and max(waits) < 500, log
+    starts = [float(t) for _, t in loads(log)]
+    yield "and goes on where it was when it plays again", len(starts) == 3 and 0.5 < starts[2] < 2.5 and log.count(": PLAYING") == 3, log
+    yield "without an error for the page", "ERROR 18 601" not in log and "decoder unloaded" not in log, log
+
+
 def check(scenario):
     return [(what, ok and "Sanitizer" not in log and "runtime error" not in log, log) for what, ok, log in scenario()]
 
 
-scenarios = [plane, never_starts, short_video, gives_up, slow_decoder, starved, paused, no_key, far_target]
+scenarios = [plane, never_starts, short_video, gives_up, slow_decoder, starved, paused, no_key, far_target, decoder_taken]
 failed = 0
 with ThreadPoolExecutor(len(scenarios)) as pool:
     for results in pool.map(check, scenarios):

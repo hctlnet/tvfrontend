@@ -144,6 +144,7 @@ typedef struct wm_session {
     int playing;      /* WebKit is playing (STATE) */
     int64_t t_hello, t_flush;
     int gone, need_reload, failed;
+    int taken; /* the TV has given the decoder of this paused video to another one */
     /* main thread */
     int req_api, req_release, finished;
     smp_api *api;
@@ -655,6 +656,15 @@ static void *accept_main(void *arg) {
 /* Pipeline                                                            */
 /* ------------------------------------------------------------------ */
 
+/* The TV unloads the pipeline because another one needs the decoder, whose Load() waits for that
+ * (for 20 s, then it fails with 601). A video that the page has paused gets a new pipeline when it
+ * plays again. Either a Feed() or error 600 tells, whichever comes first; with s->lock held */
+static void lose_decoder(wm_session *s) {
+    if (s->taken) return;
+    if (s->playing) s->failed = 1;
+    else s->taken = s->need_reload = 1;
+}
+
 static void event_cb(int type, int64_t num, const char *str, void *user) {
     cbctx *ctx = user;
     wm_session *s = ctx->s;
@@ -714,6 +724,11 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
         mt_log("[webmedia] %s: PIPELINE ERROR %d %lld %s", s->key, type, (long long) num,
                type == SMP_EV_STR_ERROR && str ? str : "");
         if (num == 601) mt_log("[webmedia] 601 = decoder busy");
+        if (num != 600) return;
+        pthread_mutex_lock(&s->lock);
+        lose_decoder(s);
+        pthread_cond_broadcast(&s->cond);
+        pthread_mutex_unlock(&s->lock);
         return;
     default:
         return;
@@ -1092,7 +1107,7 @@ static int feed_one(wm_session *s, wm_stream *st) {
     }
     if (r == SMP_FEED_ERROR) {
         mt_log("[webmedia] %s: Feed(%s) error: %s", s->key, video ? "V" : "A", reply);
-        if (strstr(reply, "Unloading")) s->failed = 1;
+        if (strstr(reply, "Unloading")) lose_decoder(s);
     }
     s->fed_any = 1;
     int64_t end = it->pts + (it->dur > 0 ? it->dur : 0);
@@ -1304,7 +1319,7 @@ static void *feeder_main(void *arg) {
         s->resume = position(s);
         /* While the page is paused the sinks deliver nothing, not even after a
          * seek: until it plays again the old picture is better than none */
-        while (!s->gone && !s->failed && !s->playing && !ready_to_load(s)) {
+        while (!s->gone && !s->failed && !s->taken && !s->playing && !ready_to_load(s)) {
             tell_over(s);
             timed_wait(&s->cond, &s->lock, 20);
         }
@@ -1315,6 +1330,12 @@ static void *feeder_main(void *arg) {
             else refill(s->st[i]);
         }
         s->failed = 0;
+        if (s->taken) mt_log("[webmedia] %s: without a decoder until it plays again", s->key);
+        while (!s->gone && s->taken && !s->playing) {
+            tell_over(s);
+            timed_wait(&s->cond, &s->lock, 20);
+        }
+        s->taken = 0;
     }
     if (s->api) put_api(s);
     s->finished = 1;
