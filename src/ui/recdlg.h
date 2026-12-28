@@ -14,7 +14,13 @@ typedef struct {
     /* action: record | cancel | recordSeries | cancelSeries; b = programme
      * from channelSchedule (id, timerId, autorecId) */
     void (*action)(const char *action, const cJSON *b, int channel, const char *region);
+    void (*search)(const char *title); /* look for other showings */
 } recdlg_actions;
+
+/* what can be done with a broadcast (as tvsrc has them): the labels and, for each, the action, or "search" for its
+ * other showings; returns how many */
+#define RECDLG_OPTIONS 4
+int recdlg_options(const cJSON *b, const char **labels, const char **action);
 
 void recdlg_init(const recdlg_actions *a);
 void recdlg_open(int channel, const char *region, double focus_event_id); /* focus 0 = current programme */

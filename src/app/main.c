@@ -49,6 +49,7 @@
 #include "recplay.h"
 #include "skin.h"
 #include "settings.h"
+#include "search.h"
 #include "server.h"
 #include "subs.h"
 #include "sidedata.h"
@@ -1198,6 +1199,7 @@ static void on_play(const tvsrc_play_info *p) {
     app.now_stop = now->stop;
     app.nn_requested = 0;
     if (!settings_looking()) epg_close();
+    search_close();
     osd_set_channel(ch, label, p->icon);
     snprintf(app.icon, sizeof(app.icon), "%s", p->icon ? p->icon : "");
     osd_set_nownext(now, next);
@@ -1238,6 +1240,7 @@ static void app_now_next(const epg_entry *now, const epg_entry *next) {
 static void app_groups_changed(void) { epg_refresh(); }
 static void app_grid(cJSON *grid) { epg_on_grid(grid); }
 static void app_schedule(cJSON *schedule) { recdlg_on_schedule(schedule); }
+static void app_found(cJSON *found) { search_on_found(found); }
 
 static void app_connected(int up) {
     if (up) {
@@ -1264,6 +1267,7 @@ static void app_play_recording(cJSON *item) {
     aoff_load(0);
     ttx_set_source(0);
     if (!settings_looking()) epg_close();
+    search_close();
     recbrowser_close();
     recdlg_close();
     choice_close();
@@ -1390,6 +1394,21 @@ static void rd_action(const char *action, const cJSON *b, int channel, const cha
     mt_log("[app] Timer: %s event %u timer %u series %s channel %d", action, event, timer, jstr(b, "autorecId"),
            channel);
     tvrec_action(action, event, timer, jstr(b, "autorecId"), channel, region, NULL, NULL);
+}
+
+/* the other showings of a programme, from the recording dialog */
+static void rd_search(const char *title) {
+    recdlg_close();
+    osd_hide();
+    search_open(title);
+}
+
+/* ---------------- Search in the guide ---------------- */
+
+static void search_tune(int channel) {
+    search_close();
+    epg_close();
+    tune(channel);
 }
 
 /* ---------------- Recordings ---------------- */
@@ -1553,7 +1572,7 @@ static void open_info(void) {
 
 static int tvf_overlay(void) {
     return server_visible() || settings_visible() || subs_adjusting() || aoff_adjusting || choice_visible() || ttx_visible() || recdlg_visible() || recbrowser_visible() ||
-           epg_visible() || svclist_visible() || info_visible();
+           search_visible() || epg_visible() || svclist_visible() || info_visible();
 }
 
 static void on_key(int key) {
@@ -1575,6 +1594,7 @@ static void on_key(int key) {
     if (ttx_visible() && ttx_key(key)) return;
     if (recdlg_visible() && recdlg_key(key)) return;
     if (recbrowser_visible() && recbrowser_key(key)) return;
+    if (search_visible() && search_key(key)) return;
     if (svclist_visible() && svclist_key(key)) return;
     if (epg_visible() && epg_key(key)) return;
     if (info_visible()) {
@@ -1892,6 +1912,7 @@ static void on_pointer(int ev, int x, int y) {
     else if (choice_visible()) choice_pointer(ev, x, y);
     else if (recdlg_visible()) recdlg_pointer(ev, x, y);
     else if (recbrowser_visible()) recbrowser_pointer(ev, x, y);
+    else if (search_visible()) search_pointer(ev, x, y);
     else if (svclist_visible()) svclist_pointer(ev, x, y);
     else if (epg_visible()) epg_pointer(ev, x, y);
     else if (info_visible()) info_pointer(ev, x, y);
@@ -1947,6 +1968,7 @@ static void on_wheel(int dir) {
     else if (ttx_visible()) ttx_key(key); /* Up = next page */
     else if (recdlg_visible()) recdlg_key(key);
     else if (recbrowser_visible()) recbrowser_key(key);
+    else if (search_visible()) search_wheel(dir);
     else if (svclist_visible()) svclist_wheel(dir);
     else if (epg_visible()) epg_wheel(dir);
     else if (info_visible()) info_wheel(dir);
@@ -1970,14 +1992,17 @@ static int live_ok(void) {
 /* OK in the channel list (no dialog over it): short switches, long opens
  * the recording dialog (a channel with regions: shows them) - the Magic Remote has no INFO or REC key for apps */
 static int list_ok(void) {
-    return epg_visible() && !settings_visible() && !choice_visible() && !recdlg_visible() && !app.pointer;
+    return epg_visible() && !search_visible() && !settings_visible() && !choice_visible() && !recdlg_visible() &&
+           !app.pointer;
 }
 
 /* Blue in the channel or service list: short the group selection, long
- * the other list (the remote sends no repeats of colour keys, so short
- * can only be decided on release) */
-static int list_blue(int key) {
-    return key == KEY_BLUE && (epg_visible() || svclist_visible()) && !settings_visible() && !choice_visible();
+ * the other list; Yellow in the channel list: short the other view, long the
+ * search (the remote sends no repeats of colour keys, so short can only be
+ * decided on release) */
+static int list_color(int key) {
+    return ((key == KEY_BLUE && (epg_visible() || svclist_visible())) || (key == KEY_YELLOW && epg_visible())) &&
+           !search_visible() && !recdlg_visible() && !settings_visible() && !choice_visible();
 }
 
 /* ---- Basic settings (settings page) ----
@@ -2177,13 +2202,17 @@ static void color_long(int key) {
         open_settings();
         return;
     }
-    /* Blue long in the channel list: all services, and back */
-    if (key == KEY_BLUE && epg_visible() && !choice_visible()) {
+    /* Yellow long in the channel list: the search. Blue long there: all services, and back */
+    if (key == KEY_YELLOW && list_color(key)) {
+        search_open(NULL);
+        return;
+    }
+    if (key == KEY_BLUE && epg_visible() && list_color(key)) {
         epg_close();
         svclist_open(app.svc_mode ? app.svc_id : NULL);
         return;
     }
-    if (key == KEY_BLUE && svclist_visible() && !choice_visible()) {
+    if (key == KEY_BLUE && svclist_visible() && list_color(key)) {
         svclist_close();
         epg_open(app.channel > 0 ? app.channel : tvsrc_channel());
         return;
@@ -2297,7 +2326,7 @@ static void on_sdl_key(const SDL_KeyboardEvent *k, int down) {
      * the first repeat; whether the key belongs here is decided by the
      * first press */
     if (key_is_color(key) &&
-        ((down && !k->repeat && ((hbbweb_active() && !tvf_overlay()) || list_blue(key))) ||
+        ((down && !k->repeat && ((hbbweb_active() && !tvf_overlay()) || list_color(key))) ||
          app.held_color == key)) {
         uint32_t now = SDL_GetTicks();
         if (down) {
@@ -2324,7 +2353,7 @@ static void on_sdl_key(const SDL_KeyboardEvent *k, int down) {
     if (!down || k->repeat) {
         /* repeat only for navigating lists */
         if (!down || !(key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT) ||
-            !(epg_visible() || svclist_visible() || settings_visible()))
+            !(epg_visible() || search_visible() || svclist_visible() || settings_visible()))
             return;
     }
     if (key == KEY_NONE) {
@@ -3193,6 +3222,7 @@ int main(int argc, char *argv[]) {
                                          .groups_changed = app_groups_changed,
                                          .grid = app_grid,
                                          .schedule = app_schedule,
+                                         .found = app_found,
                                          .connected = app_connected,
                                          .noaccess = app_noaccess};
         static const tvrec_actions ra = {.recordings = app_recordings,
@@ -3246,7 +3276,9 @@ int main(int argc, char *argv[]) {
     epg_init(&ea);
     svclist_actions sla = {svl_sources, svl_services, svl_bouquets, app_play_service, svl_add_channel};
     svclist_init(&sla);
-    recdlg_actions ra = {rd_request, rd_action};
+    search_actions sea = {tvsrc_search, search_tune, rd_action, tv_keyboard};
+    search_init(&sea);
+    recdlg_actions ra = {rd_request, rd_action, rd_search};
     recdlg_init(&ra);
     recbrowser_actions rba = {rb_request, rb_play, rb_action, rb_closed};
     recbrowser_init(&rba);

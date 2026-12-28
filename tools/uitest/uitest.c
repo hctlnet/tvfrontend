@@ -16,7 +16,8 @@
  * (host:port[:user:password]; faketvh.py is one with made-up data) and the positioner of $UITEST_DISH, "dish" shows
  * the small dish over the picture while the positioner turns it. "wheel:1"/"wheel:-1" turns the wheel of the remote,
  * "pause:1"/"pause:0" is TVF going to the background and coming back, "live:1"/"live:0" says whether the live picture of
- * this TV takes a tuner (the page then stops it before it takes one itself). */
+ * this TV takes a tuner (the page then stops it before it takes one itself). "search" opens the search, "search:<title>"
+ * the other showings of a title (keys then go to it), "found" is the reply, from the programmes of the grid. */
 #include "i18n.h"
 #include "choice.h"
 #include "dish.h"
@@ -25,12 +26,14 @@
 #include "info.h"
 #include "recdlg.h"
 #include "recbrowser.h"
+#include "search.h"
 #include "server.h"
 #include "settings.h"
 #include "svclist.h"
 #include "keys.h"
 #include "log.h"
 #include "osd.h"
+#include "prefs.h"
 #include "skin.h"
 #include "tvhapi.h"
 #include "radio.h"
@@ -166,6 +169,60 @@ static int keyval(const char *s) {
     return KEY_NONE;
 }
 
+/* the search: what the grid has, and the timers that "record" makes. The reply comes with the next step */
+static char find_text[256];
+static int find_all;
+static double timer_of; /* a programme with a timer */
+static void find_start(const char *text, int all) {
+    printf("-> search \"%s\" %s\n", text ? text : "", all ? "in all texts" : "in titles");
+    snprintf(find_text, sizeof(find_text), "%s", text ? text : "");
+    find_all = all;
+}
+static int by_start(const void *a, const void *b) {
+    double x = cJSON_GetObjectItem(*(cJSON *const *) a, "start")->valuedouble;
+    double y = cJSON_GetObjectItem(*(cJSON *const *) b, "start")->valuedouble;
+    return x < y ? -1 : x > y;
+}
+static void find_reply(const cJSON *grid) {
+    if (!find_text[0]) return;
+    static cJSON *hit[5000];
+    int n = 0;
+    const cJSON *c, *b;
+    cJSON_ArrayForEach(c, cJSON_GetObjectItem(grid, "channels"))
+        cJSON_ArrayForEach(b, cJSON_GetObjectItem(c, "broadcasts")) {
+            const cJSON *t = cJSON_GetObjectItem(b, "title"), *p = cJSON_GetObjectItem(b, "plot");
+            int in = (t && strcasestr(t->valuestring, find_text)) ||
+                     (find_all && cJSON_IsString(p) && strcasestr(p->valuestring, find_text));
+            if (!in || n == 5000 || cJSON_GetObjectItem(b, "stop")->valuedouble < time(NULL)) continue;
+            cJSON *e = hit[n++] = cJSON_Duplicate(b, 1);
+            cJSON_AddNumberToObject(e, "channel", cJSON_GetObjectItem(c, "id")->valuedouble);
+            cJSON_AddStringToObject(e, "name", cJSON_GetObjectItem(c, "name")->valuestring);
+            cJSON_AddStringToObject(e, "icon", cJSON_GetObjectItem(c, "icon")->valuestring);
+            if (cJSON_GetObjectItem(e, "id")->valuedouble == timer_of)
+                cJSON_ReplaceItemInObject(e, "rec", cJSON_CreateString("scheduled"));
+        }
+    qsort(hit, (size_t) n, sizeof(*hit), by_start);
+    cJSON *j = cJSON_CreateObject(), *l = cJSON_AddArrayToObject(j, "events");
+    cJSON_AddStringToObject(j, "text", find_text);
+    cJSON_AddNumberToObject(j, "total", n);
+    if (!strcmp(find_text, "error")) cJSON_AddStringToObject(j, "error", "Invalid arguments");
+    for (int i = 0; i < n; i++)
+        if (i < 200) cJSON_AddItemToArray(l, hit[i]);
+        else cJSON_Delete(hit[i]);
+    printf("-> found %d\n", n);
+    search_on_found(j);
+}
+static void find_tune(int channel) { printf("-> tune %d\n", channel); }
+static void find_action(const char *action, const cJSON *b, int channel, const char *region) {
+    (void) region;
+    printf("-> %s \"%s\" on %d\n", action, cJSON_GetObjectItem(b, "title")->valuestring, channel);
+    timer_of = !strcmp(action, "record") ? cJSON_GetObjectItem(b, "id")->valuedouble : 0;
+}
+static void other_showings(const char *title) {
+    recdlg_close();
+    search_open(title);
+}
+
 /* the service list: the replies come at once from the file of mksvc.py */
 static cJSON *svc_doc;
 static void svc_sources(void) { svclist_on_sources(cJSON_Duplicate(cJSON_GetObjectItem(svc_doc, "sources"), 1)); }
@@ -221,18 +278,21 @@ int main(int argc, char **argv) {
     lv_display_set_buffers(d, fb, NULL, W * H * 4, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush);
     lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_TRANSP, 0);
+    if (getenv("UITEST_PREFS")) prefs_init(getenv("UITEST_PREFS")); /* a directory for the settings ($HOME goes first) */
     if (getenv("UITEST_LANG")) i18n_init(argv[1], getenv("UITEST_LANG")); /* "de": the texts of that language */
     ui_res_init(argv[1], NULL);
     radio_init();
     osd_init();
     epg_actions a = {req, tune, rec, regions};
     epg_init(&a);
-    recdlg_actions ra = {NULL, NULL};
+    recdlg_actions ra = {NULL, NULL, other_showings};
     recdlg_init(&ra);
     recbrowser_actions rba = {NULL, NULL, NULL, NULL};
     recbrowser_init(&rba);
     svclist_actions sla = {svc_sources, svc_services, svc_bouquets, svc_play, svc_add};
     svclist_init(&sla);
+    search_actions sea = {find_start, find_tune, find_action, keyboard};
+    search_init(&sea);
     choice_init();
     info_init();
     settings_actions sta = {restart, current, find, guide, keyboard, server_open};
@@ -295,6 +355,10 @@ int main(int argc, char **argv) {
             cJSON_AddItemToObject(m, "broadcasts", cJSON_Duplicate(cJSON_GetObjectItem(ch, "broadcasts"), 1));
             recdlg_open((int) cJSON_GetObjectItem(ch, "id")->valuedouble, NULL, 0);
             recdlg_on_schedule(m);
+        } else if (!strncmp(s, "search", 6)) {
+            search_open(s[6] == ':' ? s + 7 : NULL);
+        } else if (!strcmp(s, "found")) {
+            find_reply(msg);
         } else if (!strcmp(s, "server")) {
             server_open();
         } else if (!strcmp(s, "dish")) {
@@ -507,6 +571,7 @@ int main(int argc, char **argv) {
             else if (settings_visible()) settings_pointer(ev, x, y);
             else if (choice_visible()) choice_pointer(ev, x, y);
             else if (recdlg_visible()) recdlg_pointer(ev, x, y);
+            else if (search_visible()) search_pointer(ev, x, y);
             else if (recbrowser_visible()) recbrowser_pointer(ev, x, y);
             else epg_pointer(ev, x, y);
             printf("pointer %s\n", s);
@@ -545,7 +610,7 @@ int main(int argc, char **argv) {
             uint32_t t0 = tick();
             int k = keyval(s);
             if (!(server_visible() && server_key(k)) && !(settings_visible() && settings_key(k)) && !(choice_visible() && choice_key(k)) && !(recdlg_visible() && recdlg_key(k)) &&
-                !(recbrowser_visible() && recbrowser_key(k)) && !(svclist_visible() && svclist_key(k)))
+                !(recbrowser_visible() && recbrowser_key(k)) && !(search_visible() && search_key(k)) && !(svclist_visible() && svclist_key(k)))
                 epg_key(k);
             lv_refr_now(NULL);
             printf("key %s: %u ms\n", s, tick() - t0);

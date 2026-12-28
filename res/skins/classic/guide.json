@@ -484,6 +484,11 @@
     },
     {
      "type": "label",
+     "style": "gd_hint_yellow",
+     "text": "{@Yellow long: search}"
+    },
+    {
+     "type": "label",
      "style": "gd_hint_blue",
      "text": "{@Groups}"
     },

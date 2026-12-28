@@ -177,6 +177,18 @@ static uint32_t var_ch;
 static int64_t var_upd;
 static time_t pruned_at;
 
+/* the search in the guide of tvh: its text, and the events found, the earliest first */
+#define FIND_MAX 200
+static char find_text[256];
+static int find_all; /* in all the texts, not only in the titles */
+static int seq_find = -1;
+static struct {
+    uint32_t id;
+    int seq; /* the event is asked for, -1 = known (or gone) */
+} hits[FIND_MAX];
+static int nhits, find_wait, find_total; /* listed, events still to come, found in all */
+static u32map fevents; /* events found beyond those pushed: they stay out of the schedules, which would get gaps */
+
 static const char *jstr(const cJSON *o, const char *k) {
     const cJSON *i = cJSON_GetObjectItemCaseSensitive(o, k);
     return cJSON_IsString(i) && i->valuestring ? i->valuestring : NULL;
@@ -364,6 +376,7 @@ static const tvev *sched_at(const tvch *c, int i) { return c->nvar ? &c->eff[i] 
 static const tvev *ev_by_id(uint32_t id) {
     const tvev *e = map_get(&events, id);
     if (!e) e = map_get(&vevents, id);
+    if (!e) e = map_get(&fevents, id);
     const tvch *c = e ? map_get(&chans, e->chid) : NULL;
     for (int i = 0; c && c->nvar && i < sched_n(c); i++)
         if (sched_at(c, i)->id == id) return sched_at(c, i);
@@ -636,9 +649,20 @@ static int dvr_apply(const cJSON *j) {
            strcmp(old.autorec, d->autorec) != 0;
 }
 
+/* forget what the search found (not what it looks for) */
+static void find_clear(void) {
+    MAP_EACH(fevents, i) ev_free(fevents.v[i]);
+    free(fevents.k);
+    free(fevents.v);
+    memset(&fevents, 0, sizeof(fevents));
+    seq_find = -1;
+    nhits = find_wait = find_total = 0;
+}
+
 /* the connection is gone: what was asked on it stays without a reply */
 static void requests_lost(void) {
     seq_grid = seq_sched = seq_var = -1;
+    find_clear(); /* (asked again after the next sync) */
 }
 
 static void clear_all(void) {
@@ -1099,6 +1123,99 @@ static int get_events(uint32_t chid, int64_t max_time) {
     return seq;
 }
 
+/* ---------------- Search ----------------
+ * tvh looks through its whole guide (epgQuery). It names the events found, and only the first ones are asked for:
+ * a short word is in thousands of them. */
+
+static void send_found(const char *error) {
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "text", find_text);
+    cJSON_AddNumberToObject(j, "total", find_total);
+    if (error) cJSON_AddStringToObject(j, "error", error);
+    cJSON *l = cJSON_AddArrayToObject(j, "events");
+    time_t now = time(NULL);
+    for (int i = 0; i < nhits; i++) {
+        const tvev *e = ev_by_id(hits[i].id);
+        const tvch *c = e ? map_get(&chans, e->chid) : NULL;
+        if (!c || e->stop <= now) continue;
+        const char *variant = ch_chosen(c);
+        char icon[1200];
+        cJSON *b = broadcast(e, variant ? variant : "");
+        icon_url(c, icon, sizeof(icon));
+        cJSON_AddNumberToObject(b, "channel", c->num);
+        cJSON_AddStringToObject(b, "name", c->name ? c->name : "");
+        cJSON_AddStringToObject(b, "icon", icon);
+        cJSON_AddItemToArray(l, b);
+    }
+    if (act.found) act.found(j);
+    else cJSON_Delete(j);
+}
+
+static void find_run(void) {
+    find_clear();
+    if (!synced || !find_text[0]) return;
+    /* tvh takes a regular expression: the text as it stands */
+    char re[2 * sizeof(find_text)];
+    size_t o = 0;
+    for (const char *p = find_text; *p; p++) {
+        if (strchr("\\^$.[]|()?*+{}", *p)) re[o++] = '\\';
+        re[o++] = *p;
+    }
+    re[o] = 0;
+    cJSON *a = cJSON_CreateObject();
+    cJSON_AddStringToObject(a, "query", re);
+    if (find_all) cJSON_AddNumberToObject(a, "fulltext", 1);
+    seq_find = htsp_request("epgQuery", a);
+    cJSON_Delete(a);
+}
+
+/* the events found: those not known yet are asked for */
+static void find_ids(const cJSON *j) {
+    const char *err = jstr(j, "error");
+    if (!err && jhas(j, "noaccess")) err = "access";
+    const cJSON *l = cJSON_GetObjectItemCaseSensitive(j, "eventIds"), *x;
+    seq_find = -1;
+    find_total = cJSON_GetArraySize(l);
+    cJSON_ArrayForEach(x, l) {
+        if (nhits == FIND_MAX) break;
+        hits[nhits].id = (uint32_t) x->valuedouble;
+        hits[nhits].seq = -1;
+        if (!map_get(&events, hits[nhits].id)) {
+            cJSON *a = cJSON_CreateObject();
+            cJSON_AddNumberToObject(a, "eventId", hits[nhits].id);
+            hits[nhits].seq = htsp_request("getEvent", a);
+            cJSON_Delete(a);
+            find_wait += hits[nhits].seq >= 0;
+        }
+        nhits++;
+    }
+    mt_log("[tvsrc] search in %s: %d found, %d listed, %d of them asked for%s%s", find_all ? "all texts" : "titles",
+           find_total, nhits, find_wait, err ? ", error: " : "", err ? err : "");
+    if (!find_wait) send_found(err);
+}
+
+/* an event asked for by the search; 1 = the reply was that */
+static int find_event(int seq, const cJSON *j) {
+    if (!find_wait) return 0;
+    for (int i = 0; i < nhits; i++) {
+        if (hits[i].seq != seq) continue;
+        hits[i].seq = -1;
+        uint32_t id = (uint32_t) jnum(j, "eventId");
+        tvev *e = id == hits[i].id && !map_get(&fevents, id) ? calloc(1, sizeof(*e)) : NULL;
+        if (e) { /* (otherwise it is gone meanwhile) */
+            e->id = id;
+            e->chid = (uint32_t) jnum(j, "channelId");
+            e->start = (int64_t) jnum(j, "start");
+            e->stop = (int64_t) jnum(j, "stop");
+            ev_texts(e, j);
+            map_put(&fevents, id, e);
+        }
+        if (!--find_wait) send_found(NULL);
+        return 1;
+    }
+    return 0;
+}
+
 /* ---------------- For tvrec (recordings, timers) ---------------- */
 
 static int rec_channel(uint32_t chid, int *num, char *name, size_t nn, char *icon, size_t ni) {
@@ -1305,6 +1422,12 @@ void tvsrc_grid(int64_t ws, int64_t dur) {
     }
 }
 
+void tvsrc_search(const char *text, int all) {
+    snprintf(find_text, sizeof(find_text), "%s", text ? text : "");
+    find_all = all;
+    find_run();
+}
+
 void tvsrc_schedule(int num, const char *region) {
     sched_num = num;
     snprintf(sched_region, sizeof(sched_region), "%s", region ? region : "");
@@ -1430,6 +1553,7 @@ void tvsrc_poll(void) {
                 send_now_next();
             }
             send_groups(); /* reload the open EPG */
+            find_run();
         } else if (cJSON_GetObjectItemCaseSensitive(j, "seq")) {
             int seq = (int) jnum(j, "seq");
             if (seq == seq_grid) {
@@ -1451,13 +1575,20 @@ void tvsrc_poll(void) {
                     if (c->num == cur) send_now_next();
                     var_news = 1;
                 }
+            } else if (seq == seq_find) {
+                find_ids(j);
+            } else if (find_event(seq, j)) {
+                /* (done) */
             } else if (!svcsrc_reply(seq, j)) {
                 tvrec_reply(seq, j);
             }
         }
         cJSON_Delete(j);
     }
-    if (synced && changed_dvr) send_groups(); /* recording markers in the open EPG */
+    if (synced && changed_dvr) {
+        send_groups(); /* recording markers in the open EPG */
+        if (nhits && !find_wait) send_found(NULL);
+    }
     vev_request();
     if (var_news && seq_var < 0) { /* once, after the last region asked for */
         var_news = 0;

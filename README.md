@@ -287,7 +287,8 @@ Optional settings (default server, build options, HbbTV network rules) are descr
 
 In the programme guide **click a programme with the pointer** to record it (or to cancel a timer).
 Red/green scroll the guide by two hours, yellow switches between grid and now/next list, blue shows the
-channel groups; **hold** blue for the list of all services, and again to go back. **Hold** OK to record from the selected channel; on a channel with regions it shows
+channel groups; **hold** yellow to search the guide; **hold** blue for the list of all services, and again to go
+back. **Hold** OK to record from the selected channel; on a channel with regions it shows
 a row for each region instead, where OK switches to the region and holding it records from it.
 A phone with Kore can do the same and more (see below).
 

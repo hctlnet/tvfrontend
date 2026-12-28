@@ -598,7 +598,7 @@ static skin_view *g_views;
 static const struct {
     const char *screen, *group;
 } GROUP_OF[] = {{"banner", "banner"},    {"number", "banner"},         {"tshift", "banner"}, {"message", "banner"},
-                {"busy", "banner"},      {"guide", "guide"},           {"list", "list"},     {"info", "info"},
+                {"busy", "banner"},      {"guide", "guide"},           {"search", "guide"}, {"list", "list"},     {"info", "info"},
                 {"radio", "radio"},      {"recdlg", "recordings"}, {"recordings", "recordings"}, {"choice", "menu"},   {"settings", "menu"},
                 {"server", "menu"},      {"spectrum", "menu"},         {"dish", "banner"},
                 {"dish_page", "menu"}};

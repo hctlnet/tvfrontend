@@ -27,6 +27,14 @@ installation and usage are in the [README](../README.md).
   show. OK long on such a channel in the guide shows a row for each region below it (`tvsrc_regions`),
   what all of them have dimmed; OK on a row switches to the region, OK long records from it. Recordings and series carry the region. If tvh cannot deliver it, it sends another one and
   names it at the start (`sourceinfo.variant`), TVF shows a hint
+* Search in the guide (Yellow long in the channel list, `search.c`): a text typed on the on-screen keyboard
+  (`osk.c`, shared with the settings page; here with accents in place of the signs of addresses) or one of the last
+  searches (`search.recent` in the prefs), in the titles or, with Green, also in the subtitles and descriptions
+  (`search.all`). tvh looks through its whole guide (HTSP `epgQuery`, with the text escaped, as tvh takes a regular
+  expression) and names the programmes; `tvsrc.c` asks for the first 200 of them (`getEvent`), as a short word is in
+  thousands. They are kept apart from the schedules, which would get gaps. OK on a programme switches to it if it
+  runs, records it or its series, or looks for its other showings, which the recording dialog offers too. It finds
+  the programmes of the channels, not those of their other regional variants
 * All services (Blue long in the channel list, `svclist.c`, `svcsrc.c`; tvheadend fork: HTSP `getServices` and
   the bouquets): orbital position or network (Blue), grouping (Yellow), kind (Red), filters and "make a
   channel" (Green). A service plays as `htsp://host:port/s/<uuid>`. The view is kept in the prefs (`svc.view`).
@@ -176,7 +184,7 @@ Two key layouts can be chosen in the settings ("Key layout"); the table shows
 | Wheel | Channel ±1, in timeshift ±30 s | Up/down | ±30 s |
 | Red | HbbTV | −2 h | – |
 | Green | Short: recordings, long: settings | +2 h | – |
-| Yellow | Audio track / subtitles / region | Grid ↔ now/next | Audio track |
+| Yellow | Audio track / subtitles / region | Short: grid ↔ now/next, long: search | Audio track |
 | Blue | Teletext | Groups | – |
 | REC | Recording dialog | Recording dialog | – |
 | Stop | Quit app | – | Recording list |
@@ -667,7 +675,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `src/player` | TS demuxer, Starfish binding (`smp_api.cpp`, ACB on webOS 4), HTSP and HTTP feeders, HLS, MP2→PCM |
 | `src/net` | HTSP (`htsp.c`: one connection, subscription routing; `htsmsg.c`), HTTP client (Digest, chunked, Range, TLS, proxy), `fetch.c` (asynchronous GETs), `tvhapi.c` (tvheadend's HTTP API), `muxhold.c` (holds a tuner on a transponder), `relay.c` (local proxy for WebKit), `mdns.c`, MD5, SHA-1 |
 | `src/core` | Log, `prefs.c` (settings file), `i18n.c` (UI translations), `ttxdec.c`/`dvbsubdec.c` (teletext and DVB subtitle decoders) |
-| `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `osk.c` (on-screen keyboard), `server.c`/`spectrum.c`/`dish.c` (reception and scan), `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
+| `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `osk.c` (on-screen keyboard), `search.c`, `server.c`/`spectrum.c`/`dish.c` (reception and scan), `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
 | `third_party` | LVGL (submodule), cJSON, minimp3, stb, Chromium CDM headers |
 | `res/fonts` | Lato (OFL), Bedstead (CC0, teletext) |
 | `res/skins` | the skins: look and layout of the screens as JSON, with their fonts (`src/ui/skin.c`, [SKINS.md](SKINS.md)) |
