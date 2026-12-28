@@ -3602,5 +3602,7 @@ int main(int argc, char *argv[]) {
     SDL_Quit();
     if (g_restart) restart_self(argv[0], argc > 1 ? argv[1] : NULL);
     mt_log("[app] exit");
-    return 0;
+    /* Not exit(): it waits for the lock of every open stream, and the thread that reads what the HbbTV
+     * renderer prints (webr.c) holds one until the renderer ends - which waits for the end of TVF */
+    _exit(0);
 }
