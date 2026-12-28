@@ -201,7 +201,7 @@ mDNS/Avahi, so it needs a tvheadend built with Avahi and a running `avahi-daemon
 if it finds exactly one server, it takes it; otherwise the settings page opens to choose one or to
 enter the address. If the server refuses the login, the settings page opens at the user field.
 
-In TVF **hold the green key** (a long press) for the settings page: *Search for servers* (OK, then
+In TVF **hold the red key** (a long press) for the settings page: *Search for servers* (OK, then
 left/right picks a server found), or enter the server address yourself, then user and password.
 Press *Save and restart*.
 
