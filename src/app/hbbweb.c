@@ -570,6 +570,10 @@ int hbbweb_takes(int key) {
     return vk && wants(vk);
 }
 
+int hbbweb_refuses_red(void) {
+    return hbbweb_foreground() && !S.waiting && S.keyset_set && !(S.keyset & 0x1);
+}
+
 /* ---------------- Keys ---------------- */
 
 int hbbweb_key(int key) {

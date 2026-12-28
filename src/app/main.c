@@ -1677,6 +1677,10 @@ static void on_key(int key) {
     case KEY_YELLOW: open_audio_menu(); break;
     case KEY_RED: /* the broadcaster's HbbTV in our own renderer */
         if (recplay_active()) break;
+        if (hbbweb_refuses_red()) { /* starting it anew would only bring the same wait again */
+            osd_message(_("The page does not take red now. Close HbbTV: hold red"), 3000, 0);
+            break;
+        }
         if (app.side_local && hbbweb_open(app.channel, app.chname, hbbtv_rewrites())) {
             app.hbb_user = 1;
             osd_hide();
@@ -2174,7 +2178,7 @@ static void app_noaccess(void) {
 
 /* Colour key short with HbbTV open: to the app if its keyset requests it.
  * Otherwise not to TVF (that would differ depending on the keyset), only a
- * hint; Red without Red in the keyset restarts HbbTV as before */
+ * hint, and so does Red (KEY_RED in on_key) */
 static void color_short(int key) {
     if (hbbweb_active() && !tvf_overlay()) {
         if (hbbweb_key(key)) return;
