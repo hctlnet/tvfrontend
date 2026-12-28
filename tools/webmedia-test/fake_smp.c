@@ -236,5 +236,10 @@ int64_t smp_api_current_playtime(smp_api *a) {
 }
 
 bool smp_api_acb_enable(const char *app_id, const smp_acb_opts *opts) { (void) app_id; (void) opts; return false; }
-void smp_api_video_info(smp_api *a, const char *json, int width, int height) { (void) a; (void) json; (void) width; (void) height; }
-void smp_api_set_rect(smp_api *a, int x, int y, int w, int h) { (void) a; (void) x; (void) y; (void) w; (void) h; }
+/* webOS 4 shows nothing without the first, and leaves the picture where it was without the second */
+void smp_api_video_info(smp_api *a, const char *json, int width, int height) {
+    mt_log("[smp] %p told about the picture: %dx%d%s", (void *) a, width, height, json && *json ? "" : ", without details");
+}
+void smp_api_set_rect(smp_api *a, int x, int y, int w, int h) {
+    mt_log("[smp] %p window %d,%d %dx%d", (void *) a, x, y, w, h);
+}

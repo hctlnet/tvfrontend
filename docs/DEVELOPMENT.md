@@ -466,7 +466,9 @@ media server `src/app/webmedia.c` (protocol: wpe-webos `PROTOCOL-MEDIA.md`), whi
 feeds them into the decoder; `media.js` then only runs in selective mode (A/V objects
 following a PlayReady initiator of the OIPF DRM agent keep playing via LG's
 pipeline, `hbbmedia.c`). The picture size for the exported video window then comes
-from that pipeline's VIDEO_INFO, not from the last live picture. The decoder can only start at
+from that pipeline's VIDEO_INFO, not from the last live picture. webOS 4 needs more: every pipeline has its own
+window there, and the video plane stays closed until TVF has passed VIDEO_INFO on (`smp_api_video_info`,
+`smp_api_set_rect`). The decoder can only start at
 a keyframe: for a seek to a picture between two of them it gets the keyframe before it and decodes up
 to that picture without showing anything (`ptsToDecode`). What it has taken but not shown yet stays in
 memory, so that a page can replace the buffered video alone (another quality) without losing sound.
@@ -475,7 +477,8 @@ the screen until the page plays again. A/V objects offer the speeds 0.5, 1, 1.5,
 media library has `SetPlayRate`; for any other value the page gets the closest one (`polyfill.js`). An
 app that is only preloaded does not get the decoder; the live picture keeps it. `WEBMEDIACT LIVE|none` sets
 the `contentsType` of these pipelines. Test bench without a TV: `tools/webmedia-test`
-(media server with an emulated decoder, run against WebKit under qemu).
+(media server with an emulated decoder, run against WebKit under qemu); `player_test.py` in the same
+directory needs no WebKit and checks that every pipeline gets its picture and its window.
 
 EME (bundle with `eme` in `features`): TVF is the CDM host for WebKit
 (`src/app/cdm.cpp`, `webdrm.c`; counterpart: libocdm in wpe-webos). The TV's CDMs
@@ -567,6 +570,10 @@ the TV's SDL has `SDL_webOSCreateExportedWindow`.
 * webOS 4: `Play()` already arrives from LOADCOMPLETED, while `Load()` is still running.
   ACB only accepts PLAYING after mediaId+LOADED (otherwise the audio is only released after
   ~7 s) — `smp_api` holds it back until then.
+* webOS 4: without `AcbAPI_setMediaVideoData` a pipeline plays, reports its pictures and has sound, but the
+  screen stays black, and nothing in the log says so. Look at the screen, or take a picture of it that
+  includes the video (`/tmp/screen.jpg` on the TV):
+  `LUNA luna://com.webos.service.tv.capture/executeOneShot {"path":"/tmp/screen.jpg","method":"DISPLAY","width":960,"height":540,"format":"JPEG"}`
 * webOS 4: the system only hides the Magic Remote pointer if the app sets an
   idle time (`SDL_HINT_WEBOS_CURSOR_SLEEP_TIME`, 5 s here) — otherwise it stays
   on screen, and a CURSOR_HIDE never arrives.
