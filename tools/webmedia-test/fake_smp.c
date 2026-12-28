@@ -13,6 +13,9 @@
  * accepts data (default 2000); a real one may have taken all the sound that a page has loaded.
  * DECODE_MS: it takes this long until the first picture is there.
  * STUCK: so many pipelines stay on their first picture although they are told to play.
+ * DECODERS: there are only so many. For one more, the oldest pipeline is asked to go: Feed() fails
+ * ("Unloading"), and error 600 follows a little later. Load() waits until it is gone; after three
+ * seconds it goes on with error 601.
  */
 #include "smp_api.h"
 #include "log.h"
@@ -26,6 +29,7 @@
 #define MS 1000000LL
 
 struct smp_api {
+    smp_api *older; /* the one that was loaded before, in the list of those that have a decoder */
     pthread_mutex_t lock;
     pthread_t thread;
     int run, loaded, playing, eos, eos_sent;
@@ -37,11 +41,49 @@ struct smp_api {
     int64_t ptd;
     int video;            /* the payload announces video */
     int stuck, told;      /* does not start to play; has reported PLAYING */
+    int unloading;        /* has been asked for its decoder */
     int64_t shows_at;     /* not before this time */
     char info[160];       /* VIDEO_INFO, once the first picture is there */
     double rate;
     unsigned long long fv, fa, full;
 };
+
+static pthread_mutex_t decoders = PTHREAD_MUTEX_INITIALIZER;
+static smp_api *newest;
+
+static int take_decoder(smp_api *a) {
+    int max = getenv("DECODERS") ? atoi(getenv("DECODERS")) : 100, free = 0;
+    for (int ms = 0; ms <= 3000 && !free; ms += 10) {
+        pthread_mutex_lock(&decoders);
+        int n = 0;
+        smp_api *oldest = NULL;
+        for (smp_api *o = newest; o; o = o->older, n++) oldest = o;
+        free = n < max;
+        if (free) {
+            a->older = newest;
+            newest = a;
+        } else if (!ms && oldest->cb) {
+            mt_log("[smp] %p is asked for its decoder", (void *) oldest);
+            __atomic_store_n(&oldest->unloading, 1, __ATOMIC_RELEASE);
+            usleep(60000);
+            smp_event_fn cb = oldest->cb; /* none if it has been unloaded by now */
+            if (cb) cb(SMP_EV_INT_ERROR, 600, NULL, oldest->user);
+        }
+        pthread_mutex_unlock(&decoders);
+        if (!free) usleep(10000);
+    }
+    return free;
+}
+
+static void give_decoder(smp_api *a) {
+    pthread_mutex_lock(&decoders);
+    for (smp_api **o = &newest; *o; o = &(*o)->older)
+        if (*o == a) {
+            *o = a->older;
+            break;
+        }
+    pthread_mutex_unlock(&decoders);
+}
 
 /* the first picture (or sound) has come: where the clock starts, -1 = not yet */
 static int64_t first_picture(const smp_api *a) {
@@ -117,6 +159,7 @@ const char *smp_api_media_id(smp_api *a) { (void) a; return "fake"; }
 
 bool smp_api_load(smp_api *a, const char *payload, smp_event_fn cb, void *user) {
     const char *p = strstr(payload, "\"ptsToDecode\":");
+    if (!take_decoder(a)) cb(SMP_EV_INT_ERROR, 601, NULL, user);
     pthread_mutex_lock(&a->lock);
     a->cb = cb;
     a->user = user;
@@ -179,6 +222,7 @@ bool smp_api_unload(smp_api *a) {
     void *u = a->user;
     a->cb = NULL;
     pthread_mutex_unlock(&a->lock);
+    give_decoder(a);
     mt_log("[smp] unload");
     if (cb) cb(SMP_EV_UNLOADCOMPLETED, 0, NULL, u);
     return true;
@@ -212,6 +256,10 @@ smp_feed_result smp_api_feed(smp_api *a, const void *data, unsigned size, int64_
         if (getenv("AHEAD_MS")) ahead = atoi(getenv("AHEAD_MS"));
     }
     if (us) usleep((useconds_t) us);
+    if (__atomic_load_n(&a->unloading, __ATOMIC_ACQUIRE)) {
+        if (reply && reply_len) snprintf(reply, reply_len, "{\"returnValue\": \"Unloading\"}");
+        return SMP_FEED_ERROR;
+    }
     pthread_mutex_lock(&a->lock);
     int64_t c = a->clock >= 0 ? a->clock : (a->first_v >= 0 ? a->first_v : pts_ns);
     if (a->clock < 0 && c < a->ptd) c = a->ptd; /* takes everything up to the first picture */
