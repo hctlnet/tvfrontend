@@ -23,6 +23,10 @@
 static int failed, checks;
 
 void mt_log(const char *fmt, ...) { (void) fmt; }
+const char *mt_log_url(const char *url, char out[MT_URL]) {
+    snprintf(out, MT_URL, "%s", url);
+    return out;
+}
 
 /* ---------------- The HTTP client: remembers what was asked, answers with `body` ---------------- */
 

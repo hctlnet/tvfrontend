@@ -137,16 +137,6 @@ void mkdirs(const std::string &path) {
         if (i == path.size() || path[i] == '/') mkdir(path.substr(0, i).c_str(), 0700);
 }
 
-std::string hex(const uint8_t *d, uint32_t n) {
-    static const char *x = "0123456789abcdef";
-    std::string s;
-    for (uint32_t i = 0; i < n && i < 32; i++) {
-        s += x[d[i] >> 4];
-        s += x[d[i] & 15];
-    }
-    return s;
-}
-
 int key_status(cdm::KeyStatus s) {
     switch (s) {
     case cdm::kUsable: return CDM_KEY_USABLE;
@@ -614,14 +604,15 @@ void Host::OnSessionKeysChange(const char *session_id, uint32_t session_id_size,
             k[i].id = keys_info[i].key_id;
             k[i].len = keys_info[i].key_id_size;
             k[i].status = key_status(keys_info[i].status);
-            list += " " + hex(keys_info[i].key_id, keys_info[i].key_id_size) + "=" + std::to_string(k[i].status);
+            list += " " + std::to_string(k[i].status);
             std::string id((const char *) keys_info[i].key_id, keys_info[i].key_id_size);
             auto it = std::find(c_->usable.begin(), c_->usable.end(), id);
             if (k[i].status == CDM_KEY_USABLE && it == c_->usable.end()) c_->usable.push_back(id);
             if (k[i].status != CDM_KEY_USABLE && it != c_->usable.end()) c_->usable.erase(it);
         }
     }
-    mt_log("[cdm] %s: keys%s%s", sid.c_str(), list.c_str(), has_additional_usable_key ? " (+new)" : "");
+    mt_log("[cdm] %s: %u keys, status%s%s", sid.c_str(), (unsigned) keys_info_count, list.c_str(),
+           has_additional_usable_key ? " (+new)" : "");
     if (c_->closed || !c_->ev.keys) return;
     c_->ev.keys(c_->user, sid.c_str(), k.data(), (int) keys_info_count);
 }

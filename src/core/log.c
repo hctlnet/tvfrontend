@@ -87,3 +87,24 @@ void mt_log(const char *fmt, ...) {
     }
     pthread_mutex_unlock(&log_lock);
 }
+
+const char *mt_log_url(const char *url, char out[MT_URL]) {
+    size_t o = 0, seg = 0;
+    const char *p = url ? url : "-", *scheme = strstr(p, "://");
+    if (scheme && scheme < p + strcspn(p, "/?#")) {
+        const char *host = scheme + 3, *at = host + strcspn(host, "/?#");
+        while (at > host && at[-1] != '@') at--;
+        o = (size_t) snprintf(out, MT_URL, "%.*s", (int) (host - p < 16 ? host - p : 16), p);
+        p = at > host ? at : host;
+    }
+    for (; *p && *p != '?' && *p != '#' && o < MT_URL - 8; p++) {
+        if (*p == '/') seg = 0;
+        else if (++seg > 48) { /* cut this part */
+            if (seg == 49) o += (size_t) snprintf(out + o, MT_URL - o, "...");
+            continue;
+        }
+        out[o++] = *p;
+    }
+    snprintf(out + o, MT_URL - o, "%s", *p ? "?..." : "");
+    return out;
+}

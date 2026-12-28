@@ -74,7 +74,7 @@ static int call(const char *method, const char *payload, int kind, pend *p) {
     if (!c) return -1;
     c->kind = kind;
     c->p = p;
-    mt_log("[drm] %s %.300s", method, payload);
+    mt_log("[drm] %s (%zu bytes)", method, strlen(payload));
     if (kind == K_RIGHTS) {
         S.rights = luna_subscribe(uri, payload, on_luna, c);
         if (!S.rights) {
@@ -131,13 +131,12 @@ int hbbdrm_load(void) {
  * (override and WRMHEADER) points to it. It forwards the POST according to the
  * egress rules (channel rule as for pages and videos - the TV's
  * DRM client knows no proxy) and writes one line per licence
- * to the log, with mode 2 the full request and response. Default: on. */
+ * to the log. Default: on. */
 static int g_proxy = 1;
 
 void hbbdrm_proxy(int mode) {
     g_proxy = mode > 0;
-    relay_license_dump(mode >= 2);
-    mt_log("[drm] licenses %s", mode >= 2 ? "via relay, full capture" : mode ? "via relay" : "direct");
+    mt_log("[drm] licenses %s", g_proxy ? "via relay" : "direct");
 }
 
 /* XML text -> plain text (&amp; &lt; &gt; &quot; &apos;) */
@@ -184,7 +183,8 @@ static char *proxy_laurl(const char *msg) {
     memcpy(m, msg, pre);
     memcpy(m + pre, esc, o);
     memcpy(m + pre + o, b, post + 1);
-    mt_log("[drm] LA_URL %s -> relay", url);
+    char lu[MT_URL];
+    mt_log("[drm] LA_URL %s -> relay", mt_log_url(url, lu));
     return m;
 }
 
@@ -267,7 +267,10 @@ static void on_msg(rmsg *m) {
     cJSON *j = cJSON_Parse(m->text);
     const cJSON *rv = cJSON_GetObjectItemCaseSensitive(j, "returnValue");
     const cJSON *cid = cJSON_GetObjectItemCaseSensitive(j, "clientId");
-    mt_log("[drm] reply %.300s", m->text);
+    const cJSON *et = cJSON_GetObjectItemCaseSensitive(j, "errorText");
+    const cJSON *res = cJSON_GetObjectItemCaseSensitive(j, "resultCode");
+    mt_log("[drm] reply: %s, result %d %s", cJSON_IsTrue(rv) ? "ok" : "failed",
+           cJSON_IsNumber(res) ? (int) res->valuedouble : 0, cJSON_IsString(et) ? et->valuestring : "");
     switch (m->kind) {
     case K_ISLOADED: {
         const cJSON *ls = cJSON_GetObjectItemCaseSensitive(j, "loadStatus");

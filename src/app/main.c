@@ -2546,7 +2546,7 @@ static void on_debug(const char *c) {
         if (sscanf(c + 8, "%15s %n", type, &n) == 1 && n > 0) hbbmedia_play(99, c + 8 + n, type, 0);
     } else if (!strcmp(c, "DRMLOAD")) { /* load the PlayReady client (test T1) */
         hbbdrm_load();
-    } else if (!strncmp(c, "DRMPROXY ", 9)) { /* DRMPROXY 0|1|2: licences direct / via the relay / fully logged */
+    } else if (!strncmp(c, "DRMPROXY ", 9)) { /* DRMPROXY 0|1: licences direct / via the relay */
         hbbdrm_proxy(atoi(c + 9));
     } else if (!strncmp(c, "DRMOVR ", 7)) { /* DRMOVR <la_url>: licence URL override (T2) */
         char x[2048];
