@@ -238,7 +238,7 @@
   function isBc(el) { return !!el && el.localName === 'object' && /^\s*video\/broadcast/i.test(nativeGetAttr.call(el, 'type') || ''); }
   function bcOf(el) {
     if (!el.__bc) {
-      define(el, { __bc: { state: UNREALIZED, full: false } });
+      define(el, { __bc: { state: UNREALIZED, full: false, volume: 100 } });
       bcEls.push(el);
     }
     return el.__bc;
@@ -250,9 +250,18 @@
     if (state === UNREALIZED) bcGone(el);
     fire(el, 'PlayStateChange', { state: state, error: error });
   }
-  // An object that leaves the channel: its listeners (TS 102 796 8.2.1.1)
+  // An object that leaves the channel: its listeners and its volume (TS 102 796 8.2.1.1, 10.2.12)
   function bcGone(el) {
     seDrop(el);
+    bcVolume(el, 100);
+  }
+  // 0 to 100, from there on in decibels below the volume of the TV; TVF wants the amplitude
+  function bcVolume(el, v) {
+    var b = bcOf(el);
+    if (v === b.volume) return false;
+    b.volume = v;
+    post({ type: 'hbbtv-volume', percent: v > 0 ? Math.round(100 * Math.pow(10, (v - 100) / 20)) : 0 });
+    return true;
   }
   function bcError(el, c, error) { fire(el, 'ChannelChangeError', { channel: c, errorState: error }); }
 
@@ -1480,17 +1489,20 @@
     });
     proto.play = function (speed) { return avPlay(this, speed); };
     proto.seek = function (ms) { return isAv(this) && avSeek(this, ms); };
-    // the volume of the TV picture cannot be changed here
     proto.setVolume = function (v) {
       v = Math.max(0, Math.min(100, Number(v)));
       if (isNaN(v)) return false;
+      if (isBc(this)) return bcOf(this).state !== UNREALIZED && bcVolume(this, Math.round(v));
       if (!isAv(this)) return false;
       var a = av(this);
       a.volume = v;
       if (a.video) a.video.volume = a.volume / 100;
       return true;
     };
-    proto.getVolume = function () { return this.__av && this.__av.volume !== undefined ? this.__av.volume : 100; };
+    proto.getVolume = function () {
+      if (isBc(this)) return bcOf(this).volume;
+      return this.__av && this.__av.volume !== undefined ? this.__av.volume : 100;
+    };
     proto.queue = function (url) { return isAv(this) && avQueue(this, url); };
     Object.defineProperty(proto, 'programmes', {
       get: function () { return isBc(this) ? programmes(this) : undefined; }, configurable: true

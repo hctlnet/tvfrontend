@@ -48,7 +48,8 @@ typedef struct {
     /* selectComponent/unselectComponent of the page: audio (index) or
      * subtitles (sub) on/off */
     void (*component)(int kind, int index, const char *sub, int on);
-    int (*inches)(void);                           /* size of the panel (diagonal), 0 = not known */
+    void (*volume)(int percent); /* sound of the TV picture: 0 (silent) to 100 (as it is) */
+    int (*inches)(void);         /* size of the panel (diagonal), 0 = not known */
 } hbbweb_actions;
 
 /* Who plays the videos of the pages: WebKit with TVF as its decoder (webmedia.c, protected

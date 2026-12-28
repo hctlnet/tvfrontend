@@ -103,6 +103,7 @@ static struct {
     int load;         /* number of the current load (webr_load) */
     uint32_t blank_at; /* an app has ended then, and its page may still be there with its video, 0 = not */
     int vrect[4];     /* last reported video window (skip repetitions) */
+    int lowered;      /* the app has turned the sound of the TV picture down by so much, 0 to 100 */
 } S;
 
 static int g_first; /* key layout "HbbTV first": the app has its keys as soon as it is visible */
@@ -110,6 +111,16 @@ static int g_first; /* key layout "HbbTV first": the app has its keys as soon as
 /* The window of the TV picture belongs to a video of the page as long as WebKit plays one */
 static void apply_video(void) {
     if (S.app.shown && !V.moved && !webmedia_active()) act.video(S.vrect[0], S.vrect[1], S.vrect[2], S.vrect[3]);
+}
+
+/* Sound of the TV picture, for as long as the app has it (TS 102 796 10.2.12) */
+static void volume(int percent) {
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    if (100 - percent == S.lowered) return;
+    S.lowered = 100 - percent;
+    mt_log("[hbbweb] sound of the TV picture at %d %%", percent);
+    if (act.volume) act.volume(percent);
 }
 
 /* Move the live picture only on change (the replacement reports continuously) */
@@ -281,6 +292,7 @@ void hbbweb_close(const char *why) {
     if (!act.broadcast_shown()) V.at = SDL_GetTicks();
     memset(S.vrect, 0, sizeof(S.vrect));
     act.video(0, 0, 0, 0);
+    volume(100);
     act.closed();
 }
 
@@ -553,6 +565,7 @@ static void take_over(void) {
     drm_off();
     memset(S.vrect, 0, sizeof(S.vrect));
     act.video(0, 0, 0, 0);
+    volume(100);
     show_layer(0);
     webr_visible(1);
     /* with a broadcast-independent app no channel is selected: no TV picture (6.2.2.6) */
@@ -1129,7 +1142,7 @@ static void on_msg(const cJSON *m) {
     }
     /* What it wants from the channel has to wait until it is certain that it goes on on the new one */
     if (V.moved && (!strcmp(type, "tvf-media") || !strcmp(type, "hbbtv-launch") || !strcmp(type, "hbbtv-broadcast") ||
-                    !strcmp(type, "hbbtv-step") || !strcmp(type, "hbbtv-component"))) {
+                    !strcmp(type, "hbbtv-step") || !strcmp(type, "hbbtv-component") || !strcmp(type, "hbbtv-volume"))) {
         if (!V.held) V.held = cJSON_CreateArray();
         cJSON_AddItemToArray(V.held, cJSON_Duplicate(m, 1));
         return;
@@ -1159,6 +1172,8 @@ static void on_msg(const cJSON *m) {
         mt_log("[hbbweb] page %s component kind %d index %d%s%s", on ? "selects" : "unselects", kind, index,
                jstr(m, "sub") ? " sub " : "", jstr(m, "sub") ? jstr(m, "sub") : "");
         if (act.component) act.component(kind, index, jstr(m, "sub"), on);
+    } else if (!strcmp(type, "hbbtv-volume") && !S.app.independent) {
+        volume((int) jnum(m, "percent", 100));
     } else if (!strcmp(type, "hbbtv-streamevent")) {
         /* the page registers for a stream event (polyfill.js) - for the log */
         mt_log("[hbbweb] stream event '%s' of %s: %s (tag %d, event %d)", jstr(m, "name") ? jstr(m, "name") : "",
@@ -1205,6 +1220,7 @@ static void on_msg(const cJSON *m) {
     } else if (!strcmp(type, "hbbtv-page")) {
         S.pointer = 0;
         S.bc_wait = 0;
+        volume(100); /* its video/broadcast objects are new */
         new_lists();
     } else if (!strcmp(type, "hbbtv-loaded")) {
         S.loaded = 1;

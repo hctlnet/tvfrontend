@@ -72,6 +72,9 @@ int player_use_acb(player *p);
 /* Live picture in this window (1920x1080), w = 0: full screen - for HbbTV apps
  * that shrink the TV picture */
 void player_set_video_rect(player *p, int x, int y, int w, int h);
+/* Sound of the live picture below the volume the user has set: 0 (silent) to 100 (as it
+ * is) - for HbbTV apps. It stays for the next channels, too */
+void player_set_volume(player *p, int percent);
 /* Picture size for the exported window when someone else supplies the picture
  * (WebKit via webmedia.c); 0, 0 = back to our own from VIDEO_INFO */
 void player_set_video_source(player *p, int w, int h);
