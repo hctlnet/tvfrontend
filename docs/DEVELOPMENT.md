@@ -478,7 +478,8 @@ media library has `SetPlayRate`; for any other value the page gets the closest o
 app that is only preloaded does not get the decoder; the live picture keeps it. `WEBMEDIACT LIVE|none` sets
 the `contentsType` of these pipelines. Test bench without a TV: `tools/webmedia-test`
 (media server with an emulated decoder, run against WebKit under qemu); `player_test.py` in the same
-directory needs no WebKit and checks that every pipeline gets its picture and its window.
+directory needs no WebKit. It checks that every pipeline gets its picture and its window, and that one
+which never starts to play is replaced.
 
 EME (bundle with `eme` in `features`): TVF is the CDM host for WebKit
 (`src/app/cdm.cpp`, `webdrm.c`; counterpart: libocdm in wpe-webos). The TV's CDMs
@@ -574,6 +575,10 @@ the TV's SDL has `SDL_webOSCreateExportedWindow`.
   screen stays black, and nothing in the log says so. Look at the screen, or take a picture of it that
   includes the video (`/tmp/screen.jpg` on the TV):
   `LUNA luna://com.webos.service.tv.capture/executeOneShot {"path":"/tmp/screen.jpg","method":"DISPLAY","width":960,"height":540,"format":"JPEG"}`
+* webOS 4: a pipeline can stay on its first picture for good although it is told to play and has all the
+  data it needs (seen once in about 120 starts of a UHD video, cause unknown). Normally `PLAYING` follows
+  the first picture within 80 ms. `webmedia.c` therefore loads the pipeline again if it has not come after
+  1.5 s, twice at most: `the TV does not start to play - loading again`.
 * webOS 4: the system only hides the Magic Remote pointer if the app sets an
   idle time (`SDL_HINT_WEBOS_CURSOR_SLEEP_TIME`, 5 s here) — otherwise it stays
   on screen, and a CURSOR_HIDE never arrives.

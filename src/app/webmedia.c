@@ -61,6 +61,9 @@ enum { T_WINDOW = 101, T_ACK, T_POS, T_EOSDONE, T_ERROR };
 #define TARGET_MS 1000   /* wait this long for the video to reach the seek target */
 #define POS_MS 200       /* report the position this often */
 #define NO_PICTURE_MS 10000 /* everything is fed, but no picture ever came */
+#define ENOUGH_MS 2000   /* with this much of every stream a pipeline can play */
+#define STUCK_MS 1500    /* ... and does so at most 80 ms after its first picture, or never */
+#define STUCK_MAX 2      /* load again this often before giving up */
 #define ACK_STEP (64u << 10)
 #define KEEP_VIDEO (24u << 20) /* units kept for a reload, at most */
 #define KEEP_AUDIO (4u << 20)
@@ -158,6 +161,8 @@ typedef struct wm_session {
     int64_t resume;    /* position at the end of the last pipeline, NO_TIME = none */
     int64_t end;       /* with ended: end of the last unit */
     int64_t played_at; /* when Play() was called */
+    int64_t ready_at;  /* since when nothing has kept the pipeline from playing, 0 = something does */
+    int stuck;         /* pipelines in a row that did not start although nothing kept them from it */
     char drm_ks[48];   /* key system of the loaded pipeline, "" = without DRM */
     int64_t drm_note;  /* last "waiting for CDM/keys" message */
     int64_t drm_wait_since;
@@ -167,7 +172,7 @@ typedef struct wm_session {
     /* pipeline events */
     int64_t frame_pts; /* atomic: PTS of the last shown frame (pipeline time), -1 = none */
     int64_t frame_at;  /* atomic: when frame_pts last changed (ns), 0 = not yet */
-    int load_completed, got_eos; /* flag_set/flag_get */
+    int load_completed, has_picture, has_played, got_eos; /* flag_set/flag_get */
 } wm_session;
 
 static struct {
@@ -668,6 +673,7 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
         mt_log("[webmedia] %s: LOADCOMPLETED", s->key);
         break;
     case SMP_EV_PLAYING:
+        flag_set(&s->has_played, 1);
         mt_log("[webmedia] %s: PLAYING", s->key);
         break;
     case SMP_EV_PAUSED:
@@ -686,6 +692,7 @@ static void event_cb(int type, int64_t num, const char *str, void *user) {
         const char *wc = w ? strchr(w, ':') : NULL, *hc = h ? strchr(h, ':') : NULL;
         int vw = wc ? atoi(wc + 1) : 0, vh = hc ? atoi(hc + 1) : 0;
         if (vw <= 0 || vh <= 0) return;
+        flag_set(&s->has_picture, 1);
         if (W.act.source) W.act.source(vw, vh);
         /* webOS 4 keeps the video plane closed until it knows the picture: the main
          * thread, which owns the pipeline, passes this on */
@@ -874,6 +881,8 @@ static void put_api(wm_session *s) {
     while (s->req_release) timed_wait(&s->cond, &s->lock, 100);
     s->loaded = s->play_issued = s->fed_any = s->eos_pushed = s->ended = 0;
     flag_set(&s->load_completed, 0);
+    flag_set(&s->has_picture, 0);
+    flag_set(&s->has_played, 0);
     flag_set(&s->got_eos, 0);
     s->end = NO_TIME;
     __atomic_store_n(&s->frame_pts, -1, __ATOMIC_RELAXED);
@@ -1090,6 +1099,17 @@ static int feed_one(wm_session *s, wm_stream *st) {
     return 1;
 }
 
+/* The pipeline has all it needs to play (asked when it takes nothing more at the moment) */
+static int enough_to_play(const wm_session *s) {
+    if (s->drm_wait_since) return 0; /* the page is still fetching the licence */
+    for (int i = 0; i < 2; i++) {
+        const wm_stream *st = s->st[i];
+        if (!s->in_pipe[i] || !open_stream(st) || st->eos || st->qh) continue; /* complete, or full */
+        if (st->last_end == NO_TIME || st->last_end < s->wanted + ENOUGH_MS * MS) return 0;
+    }
+    return 1;
+}
+
 /* feed until the session ends or has to be reloaded (under s->lock) */
 static void feed_loop(wm_session *s) {
     int64_t next_pos = 0;
@@ -1115,6 +1135,7 @@ static void feed_loop(wm_session *s) {
             if (ok) {
                 s->play_issued = 1;
                 s->played_at = now_ns();
+                s->ready_at = 0;
             }
             continue;
         }
@@ -1133,6 +1154,19 @@ static void feed_loop(wm_session *s) {
             if (!pick || st->qh->pts < pick->qh->pts) pick = st;
         }
         if (pick && (feed_one(s, pick) || s->need_reload)) continue;
+        /* A pipeline that is told to play does so with its first picture. On webOS 4, one with a
+         * UHD video did not and stayed on that picture for good. The next pipeline plays */
+        int played = flag_get(&s->has_played);
+        if (played) s->stuck = 0;
+        if (played || !s->play_issued || !flag_get(&s->has_picture) || !enough_to_play(s)) s->ready_at = 0;
+        else if (!s->ready_at) s->ready_at = now;
+        else if (s->stuck < STUCK_MAX && now - s->ready_at > STUCK_MS * MS &&
+                 now - __atomic_load_n(&s->frame_at, __ATOMIC_RELAXED) > STUCK_MS * MS) {
+            s->stuck++;
+            mt_log("[webmedia] %s: the TV does not start to play - loading again", s->key);
+            s->need_reload = 1;
+            continue;
+        }
         const wm_stream *v = s->st[1];
         if (s->in_pipe[1] && open_stream(v) && over(v) && v->max_pts < s->from &&
             !__atomic_load_n(&s->frame_at, __ATOMIC_RELAXED)) {

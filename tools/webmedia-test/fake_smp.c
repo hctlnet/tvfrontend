@@ -5,11 +5,14 @@
  * (otherwise BufferFull), reports FRAMEREADY with the frame's PTS every 40 ms,
  * ENDOFSTREAM at the end after pushEOS, and acknowledges Load/Unload like the real
  * pipeline. Its first picture is the one at ptsToDecode: with video that ends
- * before it, there is never one. Every call ends up in the log ("[smp] ..."),
+ * before it, there is never one. Like the TV, it describes the picture (VIDEO_INFO) and
+ * reports PLAYING when the first one is there. Every call ends up in the log ("[smp] ..."),
  * and so does a gap in the sound.
  *
  * FEED_US: a Feed() takes this long. AHEAD_MS: how far ahead of the current frame it
  * accepts data (default 2000); a real one may have taken all the sound that a page has loaded.
+ * DECODE_MS: it takes this long until the first picture is there.
+ * STUCK: so many pipelines stay on their first picture although they are told to play.
  */
 #include "smp_api.h"
 #include "log.h"
@@ -33,6 +36,9 @@ struct smp_api {
     int64_t first_v, last_v, first_a, last_a; /* fed */
     int64_t ptd;
     int video;            /* the payload announces video */
+    int stuck, told;      /* does not start to play; has reported PLAYING */
+    int64_t shows_at;     /* not before this time */
+    char info[160];       /* VIDEO_INFO, once the first picture is there */
     double rate;
     unsigned long long fv, fa, full;
 };
@@ -56,10 +62,14 @@ static void *clock_main(void *arg) {
         int64_t now = mt_now_ns();
         if (a->playing && a->clock >= 0) a->clock += (int64_t) ((double) (now - a->last_tick) * a->rate);
         a->last_tick = now;
-        if (a->clock < 0) { /* first frame (preroll) */
+        int first = a->clock < 0 && now >= a->shows_at; /* first frame (preroll) */
+        if (first) {
             a->clock = first_picture(a);
-            if (a->clock >= 0) mt_log("[smp] first picture at %.3f s, sound from %.3f s", a->clock / 1e9, a->first_a / 1e9);
+            first = a->clock >= 0;
+            if (first) mt_log("[smp] first picture at %.3f s, sound from %.3f s", a->clock / 1e9, a->first_a / 1e9);
         }
+        int plays = a->clock >= 0 && a->playing && !a->told;
+        if (plays) a->told = 1;
         int64_t end = a->last_v > a->last_a ? a->last_v : a->last_a;
         if (a->eos && a->clock >= end) a->clock = end;
         int64_t c = a->clock;
@@ -69,6 +79,8 @@ static void *clock_main(void *arg) {
         void *u = a->user;
         int loaded = a->loaded && a->video;
         pthread_mutex_unlock(&a->lock);
+        if (first && loaded && cb && a->info[0]) cb(SMP_EV_STR_VIDEO_INFO, 0, a->info, u);
+        if (plays && loaded && cb) cb(SMP_EV_PLAYING, 0, NULL, u);
         if (loaded && cb && c >= 0) cb(SMP_EV_FRAMEREADY, c, NULL, u);
         if (send_eos && cb) {
             mt_log("[smp] ENDOFSTREAM at %.3f s", c / 1e9);
@@ -111,36 +123,45 @@ bool smp_api_load(smp_api *a, const char *payload, smp_event_fn cb, void *user) 
     a->loaded = 1;
     a->ptd = p ? atoll(p + 14) : 0;
     a->video = strstr(payload, "\"codec\":{\"video\"") != NULL;
+    a->shows_at = mt_now_ns() + (getenv("DECODE_MS") ? atoll(getenv("DECODE_MS")) : 0) * MS;
+    /* the picture size; here the upper limit from adaptiveStreaming */
+    const char *mw = strstr(payload, "\"maxWidth\":"), *mh = strstr(payload, "\"maxHeight\":");
+    if (mw && mh)
+        snprintf(a->info, sizeof(a->info), "{\"video\":{\"width\":%d,\"height\":%d,\"frameRate\":25}}", atoi(mw + 11),
+                 atoi(mh + 12));
     pthread_mutex_unlock(&a->lock);
     mt_log("[smp] load ptsToDecode %.3f s%s%s", a->ptd / 1e9, strstr(payload, "\"drm\"") ? " DRM " : "",
            strstr(payload, "\"svpVersion\":40") ? "svpVersion 40" : "");
     cb(SMP_EV_LOADCOMPLETED, 0, NULL, user);
-    /* picture size like the TV's decoder (VIDEO_INFO after loading); here the
-     * upper limit from adaptiveStreaming */
-    const char *mw = strstr(payload, "\"maxWidth\":"), *mh = strstr(payload, "\"maxHeight\":");
-    if (mw && mh) {
-        char vi[160];
-        snprintf(vi, sizeof(vi), "{\"video\":{\"width\":%d,\"height\":%d,\"frameRate\":25}}", atoi(mw + 11), atoi(mh + 12));
-        cb(SMP_EV_STR_VIDEO_INFO, 0, vi, user);
-    }
     return true;
 }
 
 bool smp_api_play(smp_api *a) {
+    static int stuck = -1;
+    if (stuck < 0) stuck = getenv("STUCK") ? atoi(getenv("STUCK")) : 0;
     pthread_mutex_lock(&a->lock);
+    if (a->stuck || stuck > 0) {
+        if (!a->stuck) stuck--;
+        a->stuck = 1;
+        pthread_mutex_unlock(&a->lock);
+        mt_log("[smp] play - and nothing happens");
+        return true;
+    }
     a->playing = 1;
     a->last_tick = mt_now_ns();
     smp_event_fn cb = a->cb;
     void *u = a->user;
+    int plays = !a->told && (a->clock >= 0 || !a->video); /* otherwise with the first picture */
+    if (plays) a->told = 1;
     pthread_mutex_unlock(&a->lock);
     mt_log("[smp] play");
-    if (cb) cb(SMP_EV_PLAYING, 0, NULL, u);
+    if (plays && cb) cb(SMP_EV_PLAYING, 0, NULL, u);
     return true;
 }
 
 bool smp_api_pause(smp_api *a) {
     pthread_mutex_lock(&a->lock);
-    a->playing = 0;
+    a->playing = a->told = 0;
     smp_event_fn cb = a->cb;
     void *u = a->user;
     pthread_mutex_unlock(&a->lock);
