@@ -159,6 +159,7 @@ const char *smp_api_media_id(smp_api *a) { (void) a; return "fake"; }
 
 bool smp_api_load(smp_api *a, const char *payload, smp_event_fn cb, void *user) {
     const char *p = strstr(payload, "\"ptsToDecode\":");
+    if (getenv("LOAD_MS")) usleep((useconds_t) atoi(getenv("LOAD_MS")) * 1000);
     if (!take_decoder(a)) cb(SMP_EV_INT_ERROR, 601, NULL, user);
     pthread_mutex_lock(&a->lock);
     a->cb = cb;
@@ -181,6 +182,10 @@ bool smp_api_load(smp_api *a, const char *payload, smp_event_fn cb, void *user) 
 
 bool smp_api_play(smp_api *a) {
     static int stuck = -1;
+    if (getenv("PLAY_FAIL")) {
+        mt_log("[smp] play FAILS");
+        return false;
+    }
     if (stuck < 0) stuck = getenv("STUCK") ? atoi(getenv("STUCK")) : 0;
     pthread_mutex_lock(&a->lock);
     if (a->stuck || stuck > 0) {
@@ -239,6 +244,11 @@ bool smp_api_push_eos(smp_api *a) {
 bool smp_api_flush(smp_api *a) { (void) a; return false; }
 bool smp_api_set_time_to_decode(smp_api *a, const char *p) { (void) a; (void) p; return false; }
 bool smp_api_has_rates(void) { return true; }
+bool smp_api_set_volume(smp_api *a, int percent) {
+    mt_log("[smp] %p volume %d%s", (void *) a, percent, a->playing ? " while playing" : "");
+    return true;
+}
+
 bool smp_api_set_rate(smp_api *a, double rate) {
     if (!(rate > 0)) return false;
     pthread_mutex_lock(&a->lock);
@@ -256,6 +266,11 @@ smp_feed_result smp_api_feed(smp_api *a, const void *data, unsigned size, int64_
         if (getenv("AHEAD_MS")) ahead = atoi(getenv("AHEAD_MS"));
     }
     if (us) usleep((useconds_t) us);
+    if (getenv("FEED_FAIL")) {
+        a->fv += es == SMP_ES_VIDEO;
+        if (reply && reply_len) snprintf(reply, reply_len, "{\"returnValue\": false}");
+        return SMP_FEED_ERROR;
+    }
     if (__atomic_load_n(&a->unloading, __ATOMIC_ACQUIRE)) {
         if (reply && reply_len) snprintf(reply, reply_len, "{\"returnValue\": \"Unloading\"}");
         return SMP_FEED_ERROR;

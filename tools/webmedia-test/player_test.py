@@ -10,6 +10,7 @@ It checks what nobody notices without a TV:
   explains why it does not play.
 * The TV takes the decoder of the oldest pipeline when it needs one for another. A video that the
   page has paused then has to let go of it at once, and gets a new one when it plays again.
+* An error reaches the page once, and nothing is loaded again and again after it.
 
     sh tools/webmedia-test/build.sh && python3 tools/webmedia-test/player_test.py
 """
@@ -76,13 +77,27 @@ class Stream:
 class Bench(Stream):
     """The media server with its emulated decoder, and one stream to it"""
 
-    def __init__(self, name, seconds, stuck=0, encrypted=False, decode=0, decoders=2):
+    def __init__(self, name, seconds, stuck=0, encrypted=False, decode=0, decoders=2, **more):
         address = "tvf-player-%d-%s" % (os.getpid(), name)
         env = dict(os.environ, TVF_WEBMEDIA_NAME="@" + address, STUCK=str(stuck),
-                   DECODE_MS=str(decode), DECODERS=str(decoders))
+                   DECODE_MS=str(decode), DECODERS=str(decoders), **{k: str(v) for k, v in more.items()})
         self.process = subprocess.Popen([BENCH, str(seconds)], env=env, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True)
         super().__init__(address, name, encrypted)
+
+    def sound(self, name, seconds, codec="AAC", volume=None):
+        """A second stream, for the sound"""
+        s = socket.socket(socket.AF_UNIX)
+        s.connect("\0" + self.address)
+        s.sendall(message(HELLO, {"session": name, "stream": "audio"}) +
+                  (message(VOLUME, volume) if volume else b"") +
+                  message(CAPS, {"codec": codec, "rate": 48000, "channels": 2}) +
+                  message(SEGMENT, struct.pack("<qdI", 0, 1.0, 0)))
+        for i in range(seconds * 25):
+            pts = i * 40_000_000
+            s.sendall(message(DATA, struct.pack("<qqqII", pts, pts, 40_000_000, KEYFRAME, 0) + bytes(300)))
+        s.sendall(message(EOS, struct.pack("<I", 0)))
+        return s
 
     def log(self):
         """Wait for the end of the bench"""
@@ -231,11 +246,118 @@ def decoder_taken():
     yield "without an error for the page", "ERROR 18 601" not in log and "decoder unloaded" not in log, log
 
 
+def late_sound():
+    """The sound announces itself while the TV is still loading the pipeline for the video"""
+    b = Bench("late", 6, LOAD_MS=600)
+    b.send(play(), video(0, 0, 3), message(EOS, struct.pack("<I", 0)))
+    time.sleep(0.45)
+    audio = b.sound("late", 3)
+    log = b.log()
+    audio.close()
+    yield "a stream that comes during the load is played, too", len(loads(log)) == 2 and '"needAudio":true' in log and "(end at 3.000 s)" in log, log
+
+
+def errors():
+    """What the page is told, once, when nothing can be played"""
+    b = Bench("refuse", 5, FEED_FAIL=1)
+    b.send(play(), video(0, 0, 60))
+    log = b.log()
+    yield "units that the decoder refuses are an error for the page", log.count("cannot be decoded") == 1 and len(loads(log)) == 1, log
+    b = Bench("noplay", 3, PLAY_FAIL=1)
+    b.send(play(), video(0, 0, 6))
+    log = b.log()
+    yield "a pipeline that refuses to play is asked again, at intervals", 5 < log.count("play FAILS") < 40, log
+    first = Bench("fight", 7, decoders=1)
+    first.send(play(), video(0, 0, 60))
+    time.sleep(1.2)
+    second = Stream(first.address, "second")
+    second.send(play(), video(0, 100, 60))
+    log = first.log()
+    second.close()
+    yield "two videos that play do not fight for the decoder", len(loads(log)) == 2 and log.count("decoder unloaded") == 1, log
+
+
+def no_licence():
+    """It never comes"""
+    b = Bench("nolicence", 24, encrypted=True)
+    b.send(play(), video(0, 0, 8, encrypted=True))
+    log = b.log()
+    yield "one error, and no new pipeline", log.count("DRM: no key") == 1 and len(loads(log)) == 1, log
+
+
+def trickle():
+    """It never comes, but clear sound does, all the time"""
+    b = Bench("trickle", 26, encrypted=True)
+    audio = socket.socket(socket.AF_UNIX)
+    audio.connect("\0" + b.address)
+    audio.sendall(message(HELLO, {"session": "trickle", "stream": "audio"}) +
+                  message(CAPS, {"codec": "AAC", "rate": 48000, "channels": 2}) +
+                  message(SEGMENT, struct.pack("<qdI", 0, 1.0, 0)))
+    b.send(play(), video(0, 0, 8, encrypted=True))
+    for i in range(48):
+        pts = i * 500_000_000
+        audio.sendall(message(DATA, struct.pack("<qqqII", pts, pts, 500_000_000, KEYFRAME, 0) + bytes(300)))
+        time.sleep(0.5)
+    log = b.log()
+    audio.close()
+    yield "the sound does not put off the error", log.count("DRM: no key") == 1, log
+
+
+def volume():
+    """The page starts a video without sound, seeks, and turns the sound on"""
+    b = Bench("volume", 5)
+    audio = b.sound("volume", 3, volume={"volume": 1.0, "mute": True})
+    b.send(play(), video(0, 0, 3))
+    time.sleep(1.2)
+    b.send(message(FLUSH, struct.pack("<I", 1)), video(1, 1, 2))
+    time.sleep(1.2)
+    audio.sendall(message(VOLUME, {"volume": 0.25, "mute": False}))
+    time.sleep(0.3)
+    audio.sendall(message(VOLUME, {"volume": 0.25, "mute": False}) + message(VOLUME, {"volume": 1.0, "mute": False}))
+    log = b.log()
+    audio.close()
+    said = re.findall(r"\[smp\] \S+ volume (\d+)( while playing)?", log)
+    yield "each pipeline is silent before it plays", said[:2] == [("0", ""), ("0", "")], log
+    yield "and gets what the page changes", said[2:] == [("25", " while playing"), ("100", " while playing")], log
+
+
+def mpeg_audio():
+    """An MP3 file"""
+    b = Bench("mp3", 4)
+    b.close()
+    audio = b.sound("mp3", 2, codec="MPA")
+    audio.sendall(play())
+    log = b.log()
+    audio.close()
+    yield "the TV plays it", '"audio":"MP3"' in log and "(end at 2.000 s)" in log and "not supported" not in log, log
+
+
+def other_codec():
+    """The page goes on with another codec without a seek"""
+    b = Bench("codec", 5)
+    b.send(play(), video(0, 0, 8))
+    time.sleep(1.2)
+    b.send(message(CAPS, {"codec": "H265", "width": 1280, "height": 720, "fps": 25}), video(0, 8, 4))
+    log = b.log()
+    yield "its pipeline gets nothing of the old codec", len(loads(log)) == 2 and loads(log)[1][0] == "8.000", log
+
+
+def early_exit():
+    """The page leaves while TVF is still giving the decoder of the live picture free"""
+    b = Bench("exit", 4, TVF_TEST_LIVE_MS=700)
+    b.send(play(), video(0, 0, 4))
+    time.sleep(0.5)
+    b.sink.shutdown(socket.SHUT_RDWR)
+    log = b.log()
+    yield "no pipeline is left over", log.count("[smp] create") == log.count("[smp] destroy"), log
+
+
 def check(scenario):
     return [(what, ok and "Sanitizer" not in log and "runtime error" not in log, log) for what, ok, log in scenario()]
 
 
-scenarios = [plane, never_starts, short_video, gives_up, slow_decoder, starved, paused, no_key, far_target, decoder_taken]
+scenarios = [plane, never_starts, short_video, gives_up, slow_decoder, starved, paused, no_key, far_target, decoder_taken,
+             late_sound, errors, no_licence, trickle, volume, mpeg_audio, other_codec, early_exit]
 failed = 0
 with ThreadPoolExecutor(len(scenarios)) as pool:
     for results in pool.map(check, scenarios):
