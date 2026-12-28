@@ -126,6 +126,7 @@ static void video(int x, int y, int w, int h) {
 static char *g_polyfill; /* res/hbbtv/polyfill.js: OIPF replacement */
 static char *g_media_js; /* res/hbbtv/media.js */
 static char *g_drm_js;   /* res/hbbtv/drm.js */
+static char *g_ttml_js;  /* res/hbbtv/ttml.js: subtitle documents */
 static int g_drm_used;   /* page has used the DRM agent or DRM data */
 static int g_hole;       /* renderer punches the video hole itself (features: video-hole) */
 static int g_can_media;  /* renderer can do media itself (features: media, WebKit patch 0009) */
@@ -453,11 +454,12 @@ static char *user_script(const hbb_app *app) {
      * the replacement's A/V objects use a real <video> with dash.js (MSE) */
     const char *media_js = g_media_js;
     size_t n = strlen(fj ? fj : "{}") + (g_polyfill ? strlen(g_polyfill) : 0) +
-               (media_js ? strlen(media_js) : 0) + (g_drm_js ? strlen(g_drm_js) : 0) + + 64;
+               (media_js ? strlen(media_js) : 0) + (g_drm_js ? strlen(g_drm_js) : 0) +
+               (g_ttml_js ? strlen(g_ttml_js) : 0) + 64;
     char *s = malloc(n);
     if (s)
-        snprintf(s, n, "window.__HBBTV_FWD = %s;\n%s\n%s\n%s", fj ? fj : "{}", media_js ? media_js : "",
-                 g_polyfill ? g_polyfill : "", g_drm_js ? g_drm_js : "");
+        snprintf(s, n, "window.__HBBTV_FWD = %s;\n%s\n%s\n%s\n%s", fj ? fj : "{}", media_js ? media_js : "",
+                 g_ttml_js ? g_ttml_js : "", g_polyfill ? g_polyfill : "", g_drm_js ? g_drm_js : "");
     free(fj);
     return s;
 }
@@ -1292,6 +1294,7 @@ void hbbweb_init(const hbbweb_cfg *c, const hbbweb_actions *a, void (*wake)(void
     if (!g_media_js) mt_log("[hbbweb] %s missing - no media playback", cfg.media_js);
     g_drm_js = load_text(cfg.drm_js);
     if (!g_drm_js) mt_log("[hbbweb] %s missing - no DRM agent", cfg.drm_js);
+    g_ttml_js = load_text(cfg.ttml_js);
     g_polyfill = load_text(cfg.polyfill);
     if (!g_polyfill) mt_log("[hbbweb] %s missing - no OIPF replacement", cfg.polyfill);
     /* Renderer capabilities, one per line in <bundle>/features:
