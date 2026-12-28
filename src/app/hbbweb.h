@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * HbbTV in a renderer of its own (tvf-web, webr.c) instead of in the overlay
- * of the HTML5 app: Red fetches the channel's AIT from the HTSP subscription,
- * loads the autostart or present app with the gateway's OIPF replacement as
- * a user script and places the page's image between the live picture and the
- * UI. Keys go to the page according to the app's keyset, the rest to TVF;
- * the replacement's messages (keyset, video window, end, ...) arrive via
- * window.webkit.messageHandlers.tvf. The logic follows the overlay
- * (TvhWebOsClient js/app.js, hbbtv).
+ * HbbTV in a renderer of its own (tvf-web, webr.c). The apps start and end with the selected
+ * service and its AIT (TS 102 796 6.2.2): the autostart app loads as soon as the picture of the
+ * channel is there, with the OIPF replacement as a user script. It becomes visible when it calls
+ * show(), its image lies between the live picture and the UI. Keys go to the page according to the
+ * app's keyset, the rest to TVF. With the key layout "Standard" all but Red stay with TVF until the
+ * viewer has pressed Red. The replacement's messages (keyset, video window, end, ...) arrive via
+ * window.webkit.messageHandlers.tvf.
  *
  * Egress (geo/VPN) goes through an HTTP proxy for all of the page's requests,
  * no gateway session. Main thread only.
@@ -19,6 +18,11 @@
 #include "cJSON.h"
 
 typedef struct {
+    /* 0 = no channel is selected that could have apps (recording, background, ...), 1 = its app only
+     * starts with Red, 2 = it starts by itself */
+    int (*service)(void);
+    int (*shifted)(void); /* 1 = the channel plays with a delay (timeshift) */
+    int (*covered)(void); /* 1 = a view of TVF is over the app and has the keys */
     void (*video)(int x, int y, int w, int h); /* live picture into this window (1920x1080), w = 0: full screen */
     void (*closed)(void);                      /* HbbTV closed */
     int (*dvb_ids)(int *onid, int *tsid, int *sid); /* DVB IDs of the live stream, 1 = known */
@@ -44,6 +48,7 @@ typedef struct {
     /* selectComponent/unselectComponent of the page: audio (index) or
      * subtitles (sub) on/off */
     void (*component)(int kind, int index, const char *sub, int on);
+    int (*inches)(void);                           /* size of the panel (diagonal), 0 = not known */
 } hbbweb_actions;
 
 /* Who plays the videos of the pages: WebKit with TVF as its decoder (webmedia.c, protected
@@ -64,51 +69,50 @@ typedef struct {
     char media_sock[64];  /* media server for WebKit's player (webmedia.c); "" = it does not run */
     hbbweb_player player;
     int uhd;              /* UHD panel (HEVC up to 2160p): the capabilities name the HEVC
-                           * profiles - apps such as ZDF only offer UHD then */
+                           * profiles - some apps only offer UHD then */
 } hbbweb_cfg;
 
 void hbbweb_init(const hbbweb_cfg *cfg, const hbbweb_actions *a, void (*wake)(void));
 
-/* Start the helper early (saves the start on the first Red) */
-void hbbweb_prestart(void);
+/* Another channel or service is selected. rewrites = JSON array [[regex, replacement], ...] (entry
+ * per app, hbbtv.c) or NULL. The running app goes on if it is one of the new service, too */
+void hbbweb_service(int channel, const char *name, const char *rewrites);
 
-/* Red: load the channel's app (AIT from the HTSP subscription). rewrites = JSON array
- * [[regex, replacement], ...] (entry per app, hbbtv.c) or NULL.
- * 0 = no HbbTV path (no renderer) */
-int hbbweb_open(int channel, const char *name, const char *rewrites);
+/* Key layout "HbbTV first": the app has its keys as soon as it is visible, not only after Red */
+void hbbweb_set_keys_first(int on);
 
-/* after dwelling on a channel: preload its app invisibly (keys stay with
- * TVF, hbbweb_active() is 0); Red (hbbweb_open) then shows it immediately.
- * A channel change/hbbweb_close discards it */
-void hbbweb_preload(int channel, const char *name, const char *rewrites);
+/* Red, unless hbbweb_key has already passed it on: to the running app, or start one.
+ * 0 = there is no HbbTV on this channel */
+int hbbweb_open(void);
 
-/* after dwelling, with the key mapping "HbbTV first": start the channel's app
- * visibly like an HbbTV TV set - without the opening Red (a red-button app
- * shows its hint), without messages on errors and, until its keyset, only
- * with Red; the wheel keeps zapping as long as it does not want arrow keys.
- * If it takes a key, it counts as opened with Red */
-void hbbweb_autostart(int channel, const char *name, const char *rewrites);
+/* Start the digital teletext of the channel (TS 102 796 5.3.4), or end it. 0 = there is none */
+int hbbweb_open_teletext(void);
+
+/* WebKit's last video has ended: the TV picture gets its window in the page again */
+void hbbweb_video_back(void);
+
+/* For tests: the apps of a channel without tuning it. json: {"name": of the channel,
+ * "ids": [onid, tsid, sid], "apps": its AIT as in sidedata.h local:ttx/hbbtv}. Everything else
+ * about the channel (picture, components, programmes) stays that of the tuned one. 0 = not started */
+int hbbweb_open_given(int channel, const char *json, const char *rewrites);
 
 /* does the visible app take this key (app_key, according to the keyset)? */
 int hbbweb_takes(int key);
 
-/* opened and in front, and its keyset leaves Red out: there are apps that already show
- * what Red opens but do not take it before the viewer has answered their cookie question */
-int hbbweb_refuses_red(void);
-
-/* opened (also while the app is still loading) */
+/* the app is visible and has the keys (hbbweb_set_keys_first) */
 int hbbweb_active(void);
 
-/* opened and in front: with Red or by a key it took - not an app that
- * started by itself and shows only its hint (key mapping "HbbTV first") */
+/* ... and the viewer is in it: opened with Red, or it took a key */
 int hbbweb_foreground(void);
 
-/* the page of an app has been loaded and is not just preloaded: its media may
- * take the decoder from the live picture */
-int hbbweb_running(void);
+/* the image of the app is on the screen, be it only the Red hint */
+int hbbweb_visible(void);
+
+/* the media of the app may take the decoder from the live picture: not before the app is visible */
+int hbbweb_may_play(void);
 
 /* Key (app_key from keys.h): 1 = went to the app or closed HbbTV,
- * 0 = belongs to TVF (CH+/- close HbbTV and still belong to TVF) */
+ * 0 = belongs to TVF */
 int hbbweb_key(int key);
 
 /* Pointer (ptr_event from keys.h, window coordinates): 1 = went to the page as
@@ -127,5 +131,5 @@ void hbbweb_set_player(hbbweb_player player);
 /* State of media playback to the page (for hbbmedia_actions.update) */
 void hbbweb_media_update(int id, const char *state, double time, double dur, int code);
 
-/* Helper messages, delayed Red (main loop) */
+/* Helper messages, start and end of the apps (main loop) */
 void hbbweb_poll(void);

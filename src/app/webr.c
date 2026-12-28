@@ -395,6 +395,8 @@ void webr_eval(const char *js) {
 
 void webr_visible(int on) { send_line(on ? "{\"cmd\":\"visible\",\"on\":true}" : "{\"cmd\":\"visible\",\"on\":false}"); }
 
+void webr_focus(int on) { send_line(on ? "{\"cmd\":\"focus\",\"on\":true}" : "{\"cmd\":\"focus\",\"on\":false}"); }
+
 void webr_stop(void) {
     if (g_sock < 0 || g_stopping) return;
     g_stopping = 1;

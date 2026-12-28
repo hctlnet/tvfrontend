@@ -94,8 +94,8 @@
 #define COLOR_LONG_MS 600     /* colour key held this long with HbbTV open: TVF instead of the app */
 #define OK_LONG_MS 600        /* OK held this long in the live picture: info window for the event */
 #define CLICK_DEDUP_MS 150
+#define WEB_REPEAT_MS 150 /* a held arrow key, for an HbbTV page */
 #define OSD_ZAP_MS 6000
-#define HBB_PRELOAD_MS 5000 /* this long on a channel: preload its HbbTV app */
 /* the page's stop() takes effect this late: Anixe calls stop() and
  * bindToCurrentChannel() 40-70 ms apart whenever it moves the picture -
  * stopping and restarting the subscription each time was ~0.4 s without picture */
@@ -127,10 +127,6 @@ typedef struct {
     player_track menu_tracks[PLAYER_MAX_TRACKS]; /* audio tracks of the open selection */
     int menu_ntracks, menu_cur;
     int side_local; /* HTSP subscription: teletext, subtitles, AIT from sidedata.c (IPTV: none of these) */
-    uint32_t hbb_pre_at; /* preload the channel's HbbTV app from then on (dwelling), 0 = done */
-    int hbb_auto_done;   /* "HbbTV first": channel's app already started automatically */
-    int hbb_user;        /* the app was opened with Red, or took a key: the user is in it */
-    int hbb_ait_late;    /* that start found no AIT yet: once more when it comes */
     /* Magic Remote: pointer visible (webOS reports show/hide as a
      * scancode). Then the click at the pointer position counts; an OK key that
      * belongs to the same press (within CLICK_DEDUP_MS) is dropped. */
@@ -147,13 +143,13 @@ typedef struct {
      * CH+/- zap in that list, Back opens it */
     int svc_mode;
     char svc_id[40];
+    int zapping;          /* on_play starts the live picture of the new channel itself */
     int hbbtv_live_off;   /* live picture stopped: HbbTV media playing instead of live */
     int hbb_media_on;     /* ... because the page's media are playing */
     int hbb_bc_off;       /* ... because the page stopped the TV picture */
     uint32_t hbb_bc_off_at; /* the page's stop() pending until then (HBB_BC_OFF_MS), 0 = none */
     uint32_t hbb_bc_on_at;  /* the picture that the page has returned comes back then (HBB_BC_ON_MS) */
     int rx_live_off;      /* live picture stopped: the reception page needs its tuner */
-    int hbb_prestarted;
     int pointer;
     uint32_t mouse_at, ok_pending;
     uint32_t cursor_off_at; /* the pointer was hidden then (0 = not by TVF) ... */
@@ -165,16 +161,15 @@ typedef struct {
 static app_state app;
 static volatile sig_atomic_t g_quit;
 static int g_restart; /* settings saved: restart after cleaning up */
-/* key layout "HbbTV first" (keys.layout = hbbtv): the channel's HbbTV app
- * starts visibly, short colour keys belong to it, long ones to TVF.
- * Otherwise "Standard" (classic). The settings are Red long without a visible
- * HbbTV in both. */
-static int g_keys_hbbtv;
+/* key layout "HbbTV first" (keys.layout = hbbtv): the channel's HbbTV app gets the
+ * keys that it asks for as soon as it is visible, short colour keys belong to it, long ones
+ * to TVF. With "Standard" that is so after Red. The settings are Red long without HbbTV in
+ * front in both. */
 static uint32_t g_fr_n, g_fr_sum, g_fr_max; /* debug port "FRAMES": passes of the UI that took time, their sum and longest */
 static int g_ta_test; /* debug port "TRAFFIC 1": a traffic announcement of the channel as if its RDS said so */
 /* "radio.hbbtv" = screen: the HbbTV app of a radio station (the ARD's carry
- * their visual radio so) does not start by itself with "HbbTV first" - TVF's
- * radio screen with the RDS shows; Red opens the app (preloaded) */
+ * their visual radio so) does not start by itself - TVF's radio screen with
+ * the RDS shows; Red opens the app */
 static int g_radio_screen;
 /* tvh server search (mDNS): running; started at the start because no server
  * is set (then the result decides); the settings opened once for the login */
@@ -344,7 +339,6 @@ static void live_source(void) {
 /* the channel goes over from HTSP to HTTP or back */
 static void live_over(void) {
     hbbweb_close("other source of the live picture");
-    app.hbb_pre_at = SDL_GetTicks() + HBB_PRELOAD_MS;
     app.retries = 0;
     app.retry_at = 0;
     app.stalled = 0;
@@ -693,7 +687,7 @@ static void radio_update(void) {
     player_status rs;
     player_status_get(app.pl, &rs);
     int radio = rs.radio || (tvsrc_channel_radio(app.channel) && rs.active && !rs.first_frame);
-    int on = radio && app.url[0] && !app.background && !recplay_active() && !live_held() && !hbbweb_active();
+    int on = radio && app.url[0] && !app.background && !recplay_active() && !live_held() && !hbbweb_visible();
     if (on) {
         epg_entry now, next;
         osd_get_nownext(&now, &next);
@@ -753,7 +747,7 @@ static void ta_update(void) {
     in.radio = tvsrc_channel_radio(app.channel);
     in.paused = player_paused(app.pl);
     in.shifted = tshift_active();
-    in.hbbtv = app.hbbtv_live_off || (app.hbb_user && hbbweb_active());
+    in.hbbtv = app.hbbtv_live_off || hbbweb_foreground();
     in.ta = sidedata_traffic() & 1;
     in.other_pi = sidedata_other_traffic();
     in.other_channel = in.other_pi ? tvsrc_channel_by_sid(in.other_pi) : 0;
@@ -891,15 +885,16 @@ static void dish_overlay_update(void) {
 }
 
 /* the picture stands still: radio, a paused picture, a TVF menu, no picture
- * at all. Not with HbbTV (its own window, maybe a video) and not in the background */
+ * at all. Not while the viewer is in HbbTV or it plays a video, and not in the background */
 static int screen_still(void) {
-    if (app.background || hbbweb_active() || app.hbbtv_live_off) return 0;
+    if (app.background || hbbweb_foreground() || app.hbbtv_live_off) return 0;
     if (server_measuring()) return 0; /* somebody turns a dish by it: the values must stay readable */
     if (radio_visible() || tvf_overlay() || player_paused(app.pl)) return 1;
     if (!app.url[0]) return !recplay_active(); /* nothing playing */
     player_status rs;
     player_status_get(app.pl, &rs);
-    return !rs.radio && (!rs.first_frame || rs.ended); /* waiting, lost, retrying */
+    if (rs.radio) return hbbweb_visible(); /* the HbbTV app of the station instead of the radio screen */
+    return !rs.first_frame || rs.ended; /* waiting, lost, retrying */
 }
 
 /* Stage 2: the panel itself is switched off (the black layer stays below
@@ -1176,10 +1171,7 @@ static void on_play(const tvsrc_play_info *p) {
         return;
     }
     /* (another region of the channel is another service, with its own app) */
-    int other_service = ch != app.channel || strcmp(p->variant, app.variant);
-    if (other_service) hbbweb_close("channel change"); /* also a preloaded app */
-    if (other_service) app.hbb_auto_done = app.hbb_ait_late = app.hbb_user = 0;
-    if (other_service || !app.hbb_pre_at) app.hbb_pre_at = SDL_GetTicks() + HBB_PRELOAD_MS;
+    int other_service = ch != app.channel || strcmp(p->variant, app.variant) || strcmp(url, app.url);
     if (ch != app.channel) info_close(); /* was showing the old channel */
     if (ch != app.channel || strcmp(p->variant, app.variant)) app.variant_told = 0;
     app.channel = ch;
@@ -1195,6 +1187,15 @@ static void on_play(const tvsrc_play_info *p) {
     retry_clear();
     livehttp_channel(ch, url);
     live_source();
+    if (other_service) {
+        app.zapping = 1;
+        hbbweb_service(ch, name, hbbtv_rewrites());
+        app.zapping = 0;
+        if (!app.hbb_media_on) { /* what the app did to the picture of the channel before */
+            app.hbb_bc_off = app.hbbtv_live_off = 0;
+            app.hbb_bc_off_at = app.hbb_bc_on_at = 0;
+        }
+    }
     if (ch != aoff_channel) aoff_load(ch);
     app.now_stop = now->stop;
     app.nn_requested = 0;
@@ -1353,7 +1354,7 @@ static int tune_is_noop(int channel) {
     player_status_get(app.pl, &st);
     if (!st.active || !st.first_frame || st.ended || app.retry_at || app.retries) return 0;
     mt_log("[app] channel %d already playing - no restart", channel);
-    if (!hbbweb_active()) {
+    if (!hbbweb_foreground()) {
         tvsrc_refresh_now_next();
         osd_show(OSD_INFO_MS);
     }
@@ -1361,7 +1362,11 @@ static int tune_is_noop(int channel) {
 }
 
 static void tune(int channel) {
-    if (!tune_is_noop(channel)) tvsrc_tune(channel);
+    if (tune_is_noop(channel)) return;
+    /* An app has switched the picture of this channel off, or plays a video of its own. The viewer selects
+     * the channel, which ends it (TS 102 796 6.2.2.6), and the picture comes back */
+    if (channel == app.channel && app.hbbtv_live_off && !recplay_active()) hbbweb_close("channel selected again");
+    else tvsrc_tune(channel);
 }
 
 /* region: that of a row of the unfolded channel, chosen with it */
@@ -1584,10 +1589,7 @@ static void on_key(int key) {
         settings_key(key);
         return;
     }
-    if (!app.key_to_tvf && !tvf_overlay() && hbbweb_active() && hbbweb_key(key)) {
-        app.hbb_user = 1;
-        return;
-    }
+    if (!app.key_to_tvf && !tvf_overlay() && hbbweb_key(key)) return;
     if (subs_adjusting() && subs_adjust_key(key)) return;
     if (aoff_adjusting && aoff_key(key)) return;
     if (choice_visible() && choice_key(key)) return;
@@ -1677,14 +1679,7 @@ static void on_key(int key) {
     case KEY_YELLOW: open_audio_menu(); break;
     case KEY_RED: /* the broadcaster's HbbTV in our own renderer */
         if (recplay_active()) break;
-        if (hbbweb_refuses_red()) { /* starting it anew would only bring the same wait again */
-            osd_message(_("The page does not take red now. Close HbbTV: hold red"), 3000, 0);
-            break;
-        }
-        if (app.side_local && hbbweb_open(app.channel, app.chname, hbbtv_rewrites())) {
-            app.hbb_user = 1;
-            osd_hide();
-        }
+        if (app.side_local && hbbweb_open()) osd_hide();
         else osd_message(livehttp_or(_("No HbbTV for this channel")), 3000, 0);
         break;
     case KEY_GREEN:
@@ -1695,7 +1690,9 @@ static void on_key(int key) {
     case KEY_BLUE:
         if (recplay_active() || !ttx_available() ||
             (!strncmp(app.url, "htsp://", 7) && !sidedata_has_teletext())) {
-            osd_message(livehttp_or(_("No teletext for this channel")), 3000, 0);
+            /* without the one of the broadcast the digital one, an HbbTV app */
+            if (recplay_active() || !app.side_local || !hbbweb_open_teletext())
+                osd_message(livehttp_or(_("No teletext for this channel")), 3000, 0);
         } else {
             osd_hide();
             ttx_open();
@@ -1722,8 +1719,15 @@ static void on_key(int key) {
 
 /* ---------------- HbbTV in our own renderer (hbbweb.c) ---------------- */
 
-/* HbbTV media playing instead of live (catch-up service): stop the live picture so the
- * decoder is free; afterwards live again */
+/* What hbbweb.c starts apps for: 0 = no channel plays that could have some, 1 = only with
+ * Red, 2 = its autostart app starts by itself */
+static int hbb_service(void) {
+    if (!app.side_local || !app.url[0] || app.background || app.rx_live_off || recplay_active()) return 0;
+    player_status st;
+    player_status_get(app.pl, &st);
+    return g_radio_screen && (st.radio || tvsrc_channel_radio(app.channel)) ? 1 : 2;
+}
+
 /* Live picture with HbbTV: off while the page's media are playing (they need
  * the decoder) or the page has stopped the TV picture */
 static void hbb_live_apply(void) {
@@ -1733,7 +1737,7 @@ static void hbb_live_apply(void) {
         player_stop(app.pl);
     } else if (!off && app.hbbtv_live_off) {
         app.hbbtv_live_off = 0;
-        if (app.url[0] && !app.background && !live_held()) live_start();
+        if (app.url[0] && !app.background && !live_held() && !app.zapping) live_start();
     }
 }
 
@@ -1784,7 +1788,7 @@ static int hbb_broadcast_shown(void) {
     return !live_held() && st.active && st.first_frame;
 }
 
-static void hbb_step(int dir) { tvsrc_step(dir); }
+static void hbb_step(int dir) { ttx_zap(dir); }
 
 /* events of the channel, the running one first */
 #define HBB_PROGRAMMES 24
@@ -1874,7 +1878,9 @@ static void hbb_source(int w, int h) { player_set_video_source(app.pl, w, h); }
 /* A page can change between WebKit's videos and LG's pipeline. Each of the two returns the
  * live picture a moment after its last video, but not if the other one is playing by then. */
 static void web_live(int on) {
-    if (!on || !hbbmedia_active()) hbb_live(on);
+    if (on && hbbmedia_active()) return;
+    if (on) hbbweb_video_back();
+    hbb_live(on);
 }
 static void lg_live(int on) {
     if (!on || !webmedia_active()) hbb_live(on);
@@ -1886,16 +1892,19 @@ static void web_video(int x, int y, int w, int h) {
 static void hbb_closed(void) {
     app.hbb_bc_off = 0; /* without an app the TV picture applies again */
     app.hbb_bc_off_at = app.hbb_bc_on_at = 0;
-    app.hbb_pre_at = SDL_GetTicks() + HBB_PRELOAD_MS; /* if the user stays on the channel: preload again */
     /* WebKit was playing itself: the media server returns the live picture
      * once WebKit's pipeline is gone (otherwise both would fight over the decoder) */
     if (webmedia_active()) return;
     player_set_video_rect(app.pl, 0, 0, 0, 0);
+    if (app.zapping) {
+        app.hbb_media_on = app.hbbtv_live_off = 0;
+        return;
+    }
     if (app.hbbtv_live_off) {
         hbb_media(0);
         return;
     }
-    /* a page without a replacement (its own player, e.g. ORF ON) does not report its video,
+    /* a page without a replacement (with its own player) does not report its video,
      * but may have taken the decoder from the live picture: then restart
      * right away (not only via the retry) */
     player_status st;
@@ -2002,7 +2011,7 @@ static int key_is_color(int key) { return key == KEY_RED || key == KEY_GREEN || 
  * before, long the info window */
 static int live_ok(void) {
     return !tvf_overlay() && !recplay_active() && !app.pointer && !app.digits[0] &&
-           (!hbbweb_active() || !hbbweb_takes(KEY_OK));
+           !hbbweb_takes(KEY_OK);
 }
 
 /* OK in the channel list (no dialog over it): short switches, long opens
@@ -2111,7 +2120,6 @@ static void reception_live_hold(int hold) {
         app.rx_live_off = 0;
         if (!app.url[0] || app.background || recplay_active()) return;
         mt_log("[app] live picture again");
-        app.hbb_pre_at = SDL_GetTicks() + HBB_PRELOAD_MS;
         app.retries = 0;
         app.retry_at = 0;
         app.stalled = 0;
@@ -2366,12 +2374,15 @@ static void on_sdl_key(const SDL_KeyboardEvent *k, int down) {
         }
         return;
     }
+    static uint32_t at;
     if (!down || k->repeat) {
-        /* repeat only for navigating lists */
-        if (!down || !(key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT) ||
-            !(epg_visible() || search_visible() || svclist_visible() || settings_visible()))
+        /* repeat only for navigating lists, and pages: not faster than they can draw */
+        if (!down || !(key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT)) return;
+        if (!(epg_visible() || search_visible() || svclist_visible() || settings_visible()) &&
+            (tvf_overlay() || !hbbweb_takes(key) || SDL_GetTicks() - at < WEB_REPEAT_MS))
             return;
     }
+    at = SDL_GetTicks();
     if (key == KEY_NONE) {
         mt_log("[app] unmapped key: scancode=%d keycode=%d (%s)", (int) k->keysym.scancode,
                (int) k->keysym.sym, SDL_GetKeyName(k->keysym.sym));
@@ -2454,9 +2465,13 @@ static void on_debug(const char *c) {
         if (c[4] >= '0' && c[4] <= '9' && !c[5]) on_key(KEY_DIGIT0 + (c[4] - '0'));
     } else if (!strncmp(c, "SHOT ", 5)) {
         ui_screenshot_send(c + 5);
+    } else if (!strncmp(c, "KEYLAYOUT ", 10)) { /* KEYLAYOUT <hbbtv|classic>: for this run, the setting stays */
+        hbbweb_set_keys_first(!strcmp(c + 10, "hbbtv"));
     } else if (!strncmp(c, "CHANNEL ", 8)) { /* CHANNEL <number>: tune a channel (no digits sent blind) */
         int ch = atoi(c + 8);
         if (ch > 0) tune(ch);
+    } else if (!strncmp(c, "AIT ", 4)) { /* AIT <json>: the apps of a channel without tuning it (hbbweb.h) */
+        mt_log("[debug] given AIT -> %d", hbbweb_open_given(app.channel, c + 4, hbbtv_rewrites()));
     } else if (!strncmp(c, "SERVICE ", 8)) { /* SERVICE <uuid> [name]: play a service of tvh, as the service list does */
         char id[40] = "";
         int n = 0;
@@ -2697,6 +2712,21 @@ static void tv_country(char *out, size_t n) {
     snprintf(out, n, "%s", g_tvlang.country);
     pthread_mutex_unlock(&g_tvlang.lock);
 }
+
+/* size of the TV's panel in inches, for the capabilities that the pages read; 0 = not known */
+static int g_tv_inches;
+static void on_tv_panel(const char *reply, void *user) {
+    (void) user;
+    cJSON *j = reply ? cJSON_Parse(reply) : NULL;
+    const char *s = jstr(cJSON_GetObjectItemCaseSensitive(j, "configs"), "tv.model.moduleInchType");
+    int inches = s ? atoi(s) : 0;
+    if (inches >= 10 && inches <= 200) {
+        __atomic_store_n(&g_tv_inches, inches, __ATOMIC_RELAXED);
+        mt_log("[app] TV panel: %d inches", inches);
+    }
+    cJSON_Delete(j);
+}
+static int tv_inches(void) { return __atomic_load_n(&g_tv_inches, __ATOMIC_RELAXED); }
 
 /* language of the TV's keyboard, "" = not known */
 static void tv_keyboard(char *out, size_t n) {
@@ -3079,8 +3109,9 @@ int main(int argc, char *argv[]) {
     {
         char kl[16];
         cfg_get("keys.layout", kl, sizeof(kl));
-        g_keys_hbbtv = !strcmp(kl, "hbbtv");
-        mt_log("[app] key layout %s", g_keys_hbbtv ? "HbbTV first" : "standard");
+        int first = !strcmp(kl, "hbbtv");
+        hbbweb_set_keys_first(first);
+        mt_log("[app] key layout %s", first ? "HbbTV first" : "standard");
         char sv[8];
         cfg_get("ui.saver_dim", sv, sizeof(sv));
         int dim = atoi(sv); /* "off" = 0 */
@@ -3278,9 +3309,12 @@ int main(int argc, char *argv[]) {
         char lang[16] = "";
         int asked = tv_language_ask() == 0;
         if (!asked) mt_log("[app] TV language: no Luna");
-        else
+        else {
             luna_call("luna://com.webos.settingsservice/getSystemSettings",
                       "{\"category\":\"option\",\"keys\":[\"country\"]}", on_tv_country, NULL);
+            luna_call("luna://com.webos.service.config/getConfigs",
+                      "{\"configNames\":[\"tv.model.moduleInchType\"]}", on_tv_panel, NULL);
+        }
         if (cJSON_IsString(lg) && lg->valuestring[0] && strcmp(lg->valuestring, "auto"))
             snprintf(lang, sizeof(lang), "%s", lg->valuestring);
         else if (asked) tv_ui_language(lang, sizeof(lang));
@@ -3361,15 +3395,15 @@ int main(int argc, char *argv[]) {
         }
         /* media in WebKit (hbb_player): the sinks in the WebProcess send the streams to
          * the media server, which feeds them into the decoder */
-        static const webmedia_actions wma = {web_live, web_video, hbb_window, hbb_source, hbbweb_running};
+        static const webmedia_actions wma = {web_live, web_video, hbb_window, hbb_source, hbbweb_may_play};
         const cJSON *wct = prefs_get("web.mediactype");
         if (cJSON_IsString(wct)) webmedia_set_ctype(wct->valuestring);
         if (webmedia_init(&wma, fetch_wake, 1280) == 0)
             snprintf(hc.media_sock, sizeof(hc.media_sock), "%s", webmedia_socket());
         hc.player = hbb_player();
-        static const hbbweb_actions hwa = {hbb_video,     hbb_closed,    hbb_dvb_ids,
+        static const hbbweb_actions hwa = {hbb_service,   tshift_active, tvf_overlay, hbb_video, hbb_closed,    hbb_dvb_ids,
                                            hbb_broadcast, hbb_broadcast_shown, hbb_step, hbb_radio,
-                                           hbb_programmes, tv_country, hbb_components, hbb_component};
+                                           hbb_programmes, tv_country, hbb_components, hbb_component, tv_inches};
         hbbweb_init(&hc, &hwa, fetch_wake);
         static const hbbmedia_actions hma = {lg_live, hbbweb_media_update, hbb_window};
         hbbmedia_init(&hma, fetch_wake);
@@ -3539,39 +3573,6 @@ int main(int argc, char *argv[]) {
         hbbmedia_poll();
         webmedia_poll();
         hbbdrm_poll();
-        /* after dwelling on a channel, preload its HbbTV app invisibly:
-         * Red then shows it immediately; when zapping through nothing happens. With
-         * "HbbTV first" it starts visibly - once per channel: after
-         * closing it is only preloaded again */
-        if (app.hbb_pre_at && (int32_t) (SDL_GetTicks() - app.hbb_pre_at) >= 0 && !app.background) {
-            app.hbb_pre_at = 0;
-            if (app.side_local && !recplay_active() && !app.background && !hbbweb_active()) {
-                /* a scrambled channel without a key (tvh fork, earlyStart) can
-                 * send its AIT only later */
-                app.hbb_ait_late = sidedata_ait_version() < 0;
-                player_status rs;
-                player_status_get(app.pl, &rs);
-                int radio_screen = g_radio_screen && (rs.radio || tvsrc_channel_radio(app.channel));
-                if (g_keys_hbbtv && !app.hbb_auto_done && !radio_screen) {
-                    app.hbb_auto_done = 1;
-                    hbbweb_autostart(app.channel, app.chname, hbbtv_rewrites());
-                } else {
-                    hbbweb_preload(app.channel, app.chname, hbbtv_rewrites());
-                }
-            }
-        }
-        if (app.hbb_ait_late && !app.hbb_pre_at && sidedata_ait_version() >= 0) {
-            app.hbb_ait_late = 0;
-            if (!hbbweb_active()) {
-                app.hbb_auto_done = 0; /* that start found nothing */
-                app.hbb_pre_at = SDL_GetTicks();
-            }
-        }
-        /* start the renderer in advance (not in the startup rush) */
-        if (!app.hbb_prestarted && SDL_GetTicks() > 8000) {
-            app.hbb_prestarted = 1;
-            hbbweb_prestart();
-        }
         tshift_tick();
         if (osd_visible() && SDL_GetTicks() - app.streams_at > 500) {
             app.streams_at = SDL_GetTicks();

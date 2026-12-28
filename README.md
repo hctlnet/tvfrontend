@@ -292,8 +292,9 @@ back. **Hold** OK to record from the selected channel; on a channel with regions
 a row for each region instead, where OK switches to the region and holding it records from it.
 A phone with Kore can do the same and more (see below).
 
-With *Key layout → HbbTV first* in the settings, a channel's HbbTV app starts by itself, like on an
-HbbTV TV; the colour keys then belong to the app and TVF's functions move to long presses.
+The HbbTV app of a channel starts by itself, like on an HbbTV TV. With the key layout *Standard* the
+arrows, OK and Back stay with TVF until you press red; with *Key layout → HbbTV first* in the settings the
+app gets them at once. The colour keys belong to a visible app, and TVF's functions move to long presses.
 Radio stations carry HbbTV apps too (the ARD's their visual radio). With *Radio stations with an
 HbbTV app → Radio screen (RDS)* such an app does not start by itself: TVF's radio screen shows,
 and red opens the app.
