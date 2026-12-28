@@ -373,7 +373,10 @@ static void set_prop(skin *sk, lv_style_t *st, const char *k, const cJSON *v, co
     else if (IS("clip_corner")) lv_style_set_clip_corner(st, num(v) != 0);
     else if (IS("arc_width")) lv_style_set_arc_width(st, num(v) > 0 && px < 1 ? 1 : px);
     else if (IS("arc_color")) {
-        if (s && color_of(sk, s, &c, &a)) lv_style_set_arc_color(st, c);
+        if (s && color_of(sk, s, &c, &a)) {
+            lv_style_set_arc_color(st, c);
+            lv_style_set_arc_opa(st, (lv_opa_t) (a >= 0 ? a : 255));
+        }
     } else if (IS("arc_rounded")) lv_style_set_arc_rounded(st, num(v) != 0);
     else if (IS("translate_x")) lv_style_set_translate_x(st, px);
     else if (IS("translate_y")) lv_style_set_translate_y(st, px);
