@@ -513,9 +513,9 @@ unless the origin is a private IPv4 address, an IPv6 address, a name without a d
 16 KiB HTTP header, 256 KiB per request, 32 MiB unread replies per client, 256 queued
 requests.
 
-Waking: Kore reads the TV's MAC address (`XBMC.GetInfoLabels` `Network.MacAddress`)
-and can switch the TV on with Wake-on-LAN (TV setting "Turn on via Wi-Fi/LAN" must be
-on). TVF keeps running while the TV is off ("Active Standby"); it watches the power
+Waking: Kore can switch the TV on with Wake-on-LAN (TV setting "Turn on via Wi-Fi/LAN" must be
+on) once its MAC address is entered in Kore's settings of the host. (TVF answers `XBMC.GetInfoLabels`
+`Network.MacAddress`, but Kore does not ask for it.) TVF keeps running while the TV is off ("Active Standby"); it watches the power
 state (`com.webos.service.tvpower/power/getPowerState`) and the foreground app. If a
 Kore request (Kore polls every few seconds while connected) arrives within 30 s of
 the TV being switched on and another app is in front, TVF brings itself to the front
