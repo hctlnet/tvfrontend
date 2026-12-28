@@ -453,6 +453,10 @@ count their time from 1970, WebKit otherwise often leaves the first frame of a b
 because the page can only pass the start as a rounded number. A player that then jumps back in front
 of this frame finds video in the buffer and may not load any more.
 
+`polyfill.js` gives an MP4 track with the number 0 a free number before the page's data reaches
+`SourceBuffer.appendBuffer()`. MP4 does not allow the 0, but some players that build their MP4 in the
+page use it. GStreamer (`qtdemux`) drops the media data of such a track, so the buffer stays empty.
+
 For the pages the relay is an HTTP proxy. It asks the servers to keep the connection open, as a
 browser does, and finds the end of an answer itself (length, chunks). There are servers that cut
 their files short after a request with `Connection: close`.
