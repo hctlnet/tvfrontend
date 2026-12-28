@@ -2865,23 +2865,26 @@ static cJSON *read_json_file(const char *path) {
 }
 
 /* HbbTV part of the User-Agent (TS 102 796: capabilities; vendor; model;
- * software version; hardware version; family; reserved). Apps decide features
- * by it: ZDF UHD, ProSieben/SAT.1 the "Joyn starten" link (only for a device
- * year it knows: "WEBOS1".."WEBOS6.0", "WEBOS22", "WEBOS23" - an unknown WEBOS..
- * ends its detection; only without any "WEBOS<digit>" it reads the year of a
- * "W24_".."W26_" token, so LG's devices from 2024 evidently carry no WEBOS..
- * token any more). Setting "hbbtv.ua":
- *   auto   - this TV: up to webOS 23 "WEBOS<name> <firmware>", from webOS 24
- *            "webOS TV <name> <firmware>; W<yy>_<board>" (yy = model year);
- *   webos6 - the former fixed "WEBOS6.0" (LG 2021), with model and family;
- *   lg2024 - always the form from webOS 24 on, model year at least 2024.
- * The webOS name follows LG's numbering: platform 7..11 = webOS 22..26, below
+ * software version; hardware version; family; reserved). Apps decide by it what
+ * they offer, and some know the devices only by a list of names: one shows itself
+ * only for "WEBOS6.0", "WEBOS22".."WEBOS25", another one links to its media library
+ * only for a model year that it finds in "WEBOS1".."WEBOS6.0", "WEBOS22", "WEBOS23".
+ * "WEBOS23" is the newest name that both lists have, so a newer TV carries it until
+ * the lists have caught up. Others look at the hardware version instead, so that is
+ * always the real one: "W" with the webOS name of the model year, and the board
+ * ("W4_O18", "W50_O20", "W24_O24"). Setting "hbbtv.ua", for the software version:
+ *   auto   - this TV: "WEBOS<name> <firmware>", from webOS 24 on the same as lg2024;
+ *   webos6 - the former fixed "WEBOS6.0" (LG 2021);
+ *   lg2024 - always "WEBOS23 <firmware>" (LG 2023; the value keeps its name for the
+ *            saved settings).
+ * The webOS name follows LG's numbering: platform 7 and 8 = webOS 22 and 23, below
  * that the platform version (4.4, 6.0). Model year and family come from the
- * OTA id ("HE_DTV_W24O_AFABATAA" -> 2024, "DTV_W24O"), the board from
- * "device_name" ("o24" -> "O24", also the model year where there is no OTA id).
+ * OTA id ("HE_DTV_W22O_AFABATAA" -> 2022, "DTV_W22O"), the board from
+ * "device_name" ("o18" -> "O18", also the model year where there is no OTA id). LG's
+ * TVs without such a family (up to 2018) repeat the hardware version in its place.
  * *uhd: the panel is UHD ("panel_under_uhd" "0"), the TV decodes HEVC up to 2160p. */
 static void hbbtv_ua_device(char *out, size_t n, int *uhd, const char *mode) {
-    char model[48] = "webOS", sw[48] = "WEBOS6.0", family[32] = "", hw[32] = "1", board[16] = "TV";
+    char model[48] = "webOS", sw[48] = "WEBOS6.0", family[32] = "", hw[32] = "1", board[16] = "";
     int year = 0; /* model year, two digits */
     *uhd = 0;
     cJSON *dev = read_json_file("/var/run/nyx/device_info.json");
@@ -2932,17 +2935,19 @@ static void hbbtv_ua_device(char *out, size_t n, int *uhd, const char *mode) {
         else if (year >= 14 && year <= 21) snprintf(name, sizeof(name), "%s", by_year[year - 14]);
         else snprintf(name, sizeof(name), "%d.%d", major, minor);
     }
-    if (!year && major >= 9) year = major + 15; /* no OTA id: webOS 24 came with the 2024 models */
     int lg2024 = (mode && !strcmp(mode, "lg2024")) || ((!mode || !strcmp(mode, "auto")) && major >= 9);
     if (mode && !strcmp(mode, "webos6")) {
         snprintf(sw, sizeof(sw), "WEBOS6.0");
     } else if (lg2024) {
-        if (year < 24) year = 24;
-        if (name[0]) snprintf(sw, sizeof(sw), "webOS TV %s%s%s", name, fws ? " " : "", fws ? fws : "");
-        else snprintf(sw, sizeof(sw), "webOS TV");
-        snprintf(hw, sizeof(hw), "W%02d_%s", year % 100, board);
+        snprintf(sw, sizeof(sw), "WEBOS23%s%s", fws ? " " : "", fws ? fws : "");
     } else if (name[0]) {
         snprintf(sw, sizeof(sw), "WEBOS%s%s%s", name, fws ? " " : "", fws ? fws : "");
+    }
+    if (board[0] && year >= 14) {
+        static const char *const hw_year[] = {"1", "2", "3", "3", "4", "45", "50", "60"}; /* 2014..2021 */
+        if (year <= 21) snprintf(hw, sizeof(hw), "W%s_%s", hw_year[year - 14], board);
+        else snprintf(hw, sizeof(hw), "W%02d_%s", year, board);
+        if (!family[0]) snprintf(family, sizeof(family), "%s", hw);
     }
     cJSON_Delete(dev);
     cJSON_Delete(os);

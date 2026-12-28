@@ -105,7 +105,7 @@ static const char *const TV_L[] = {N_("Unchanged"), N_("+2 steps"), N_("+4 steps
 static const char *const RH_V[] = {"app", "screen"};
 static const char *const RH_L[] = {N_("Show the app"), N_("Radio screen (RDS)")};
 static const char *const UA_V[] = {"auto", "webos6", "lg2024"};
-static const char *const UA_L[] = {N_("This TV"), N_("LG 2021 (webOS 6)"), N_("LG from 2024")};
+static const char *const UA_L[] = {N_("This TV"), N_("LG 2021 (webOS 6)"), N_("LG 2023 (webOS 23)")};
 /* player for the videos of the pages (hbbweb.h, hbbweb_player) */
 static const char *const VP_V[] = {"auto", "browser", "tv"};
 static const char *const VP_L[] = {N_("Automatic"), N_("Browser"), N_("Player of the TV")};
