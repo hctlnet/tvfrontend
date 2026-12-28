@@ -47,7 +47,7 @@ add_executable(tvf
     src/app/sidedata.c src/core/ttxdec.c src/core/dvbsubdec.c src/core/rds.c
     src/app/luna.c src/app/hbbtv.c src/app/tvsrc.c src/app/svcsrc.c src/app/tvrec.c src/app/kodi.c src/net/mdns.c src/app/tvhstat.c src/net/htsp.c src/net/htsmsg.c src/net/sha1.c
     src/ui/imgtrim.c src/app/webr.c src/app/hbbweb.c src/app/hbbmedia.c src/app/hbbdrm.c
-    src/app/egress.c src/net/relay.c src/app/webmedia.c src/app/webdrm.c src/app/cdm.cpp src/app/cdmtest.c)
+    src/app/egress.c src/net/relay.c src/net/mpdtime.c src/app/webmedia.c src/app/webdrm.c src/app/cdm.cpp src/app/cdmtest.c)
 target_include_directories(tvf PRIVATE src/app src/core src/net src/player src/ui third_party/minimp3 third_party/stb third_party/lvgl/src/libs/lodepng third_party/cdm
     ${SDL2_INCLUDE_DIRS} ${PLAYERAPIS_INCLUDE_DIRS})
 # unwind-tables: backtrace of the crash reporter on ARM

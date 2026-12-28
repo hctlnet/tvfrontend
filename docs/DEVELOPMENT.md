@@ -590,6 +590,14 @@ and only valid for one server, and only TVF hands out such addresses. The relay 
 if the key is wrong or if it comes in through the proxy. A page therefore cannot use the relay to read
 other web sites or to reach TVF's Kodi interface. `tools/relaytest.c` checks this on a PC.
 
+Some DASH recordings of live channels keep the clock of the live stream in their segments, but their
+manifest does not name the difference (`presentationTimeOffset`, 0 if it is missing). LG's player then
+loads one segment of each kind and shows nothing, although it reports `playing`; the missing `audioInfo`
+gives it away. For recordings with numbered segments the relay reads the time from the first segment. If it
+is later than the length of a segment, it contradicts the manifest, and the relay adds the offset
+(`src/net/mpdtime.c`, `tools/mpdtimetest.c`). Videos that LG's player loads without the relay, because no
+proxy is set for the channel, stay as they are.
+
 There are two players for the videos of a page: WebKit itself, or LG's own player (`media.js`,
 `src/app/hbbmedia.c`). TVF decides before each app (`choose_player()` in `src/app/hbbweb.c`). It takes
 WebKit if WebKit can play the protected videos as well: the bundle has `media` and `eme` in `features`,
@@ -675,7 +683,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 |---|---|
 | `src/app` | `main.c` (event loop, keys, pointer, wheel, foreground/background, settings defaults), `tvsrc.c` (channels, EPG, live via HTSP), `tvrec.c` (recordings/timers/positions via HTSP), `recplay.c` (recording playback), `recindex.c` (time→byte from PCR samples), `tshift.c` (timeshift), `sidedata.c` (teletext/subtitle/AIT memory of the HTSP subscription), `pmtinfo.c` (teletext subtitle pages from the PMT), `tvhstat.c` (reception info from the live subscription), `kodi.c` (Kodi JSON-RPC for Kore and Home Assistant, with `src/net/mdns.c`), `luna.c` (system services via libhelpers), `keys_sdl.c`, `debugctl.c` (test commands); HbbTV: `webr.c` (WebKit renderer process), `hbbweb.c` (HbbTV session, keys), `hbbtv.c` (entry rewrites, `res/hbbtv/entry.json`), `egress.c` (proxy rules), `hbbmedia.c` (media via media.js), `hbbdrm.c` (OIPF DRM agent), `webmedia.c` (media server for WebKit's own playback), `webdrm.c`/`cdm.cpp` (EME: CDM host for the TV's DRM modules), `cdmtest.c`, `drmdebug.c` (build option) |
 | `src/player` | TS demuxer, Starfish binding (`smp_api.cpp`, ACB on webOS 4), HTSP and HTTP feeders, HLS, MP2→PCM |
-| `src/net` | HTSP (`htsp.c`: one connection, subscription routing; `htsmsg.c`), HTTP client (Digest, chunked, Range, TLS, proxy), `fetch.c` (asynchronous GETs), `tvhapi.c` (tvheadend's HTTP API), `muxhold.c` (holds a tuner on a transponder), `relay.c` (local proxy for WebKit), `mdns.c`, MD5, SHA-1 |
+| `src/net` | HTSP (`htsp.c`: one connection, subscription routing; `htsmsg.c`), HTTP client (Digest, chunked, Range, TLS, proxy), `fetch.c` (asynchronous GETs), `tvhapi.c` (tvheadend's HTTP API), `muxhold.c` (holds a tuner on a transponder), `relay.c` (local proxy for WebKit), `mpdtime.c` (DASH manifests without a start time), `mdns.c`, MD5, SHA-1 |
 | `src/core` | Log, `prefs.c` (settings file), `i18n.c` (UI translations), `ttxdec.c`/`dvbsubdec.c` (teletext and DVB subtitle decoders) |
 | `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `osk.c` (on-screen keyboard), `search.c`, `server.c`/`spectrum.c`/`dish.c` (reception and scan), `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
 | `third_party` | LVGL (submodule), cJSON, minimp3, stb, Chromium CDM headers |
@@ -688,6 +696,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `tools/rdstest.c` | Check the RDS part on a PC: label, TP/TA and slides of the RDS streams of a TS file |
 | `tools/tatest.c` | Check when a traffic announcement switches the station and back (`src/app/ta.c`) |
 | `tools/relaytest.c` | Check on a PC what the relay hands out, to whom, and where an answer ends (`src/net/relay.c`) |
+| `tools/mpdtimetest.c` | Check on a PC which DASH manifests get a start time (`src/net/mpdtime.c`) |
 | `tools/cdmtest.cpp` | Check on a PC how the CDM host works with a Widevine library like the one of webOS 4 (`src/app/cdm.cpp`) |
 | `tools/uitest` | Render the UI on a PC (PNG), without SDL/TV |
 | `tools/webmedia-test` | Test bench for the WebKit media server and CDM host |

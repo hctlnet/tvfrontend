@@ -4,6 +4,7 @@
 
 #include "http.h"
 #include "log.h"
+#include "mpdtime.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -572,6 +573,22 @@ static char *rewrite_mpd(const char *in, size_t len, const char *origin, size_t 
     return b.p;
 }
 
+/* the beginning of a segment (mpdtime) */
+static size_t segment_head(const char *url, unsigned char *buf, size_t n) {
+    char range[48];
+    http_conn c;
+    size_t got = 0;
+    snprintf(range, sizeof(range), "Range: bytes=0-%zu\r\n", n - 1);
+    if (http_open_hdr(url, range, NULL, &c) != 0) return 0;
+    while (got < n) { /* (a server may ignore the range) */
+        ssize_t r = http_read(&c, buf + got, n - got);
+        if (r <= 0) break;
+        got += (size_t) r;
+    }
+    http_close(&c);
+    return got;
+}
+
 static void do_media(int fd, const char *method, const char *target, const char *head) {
     char origin[ORIGIN_MAX], url[URL_MAX];
     const char *rest;
@@ -625,6 +642,13 @@ static void do_media(int fd, const char *method, const char *target, const char 
         /* after a redirect to another server, the root of that server counts */
         size_t fl = origin_length(c.url, strlen(c.url));
         if (fl) snprintf(origin, sizeof(origin), "%.*s", (int) fl, c.url);
+        size_t tl = 0;
+        char *timed = whole ? mpdtime_fix(b, len, c.url, segment_head, &tl) : NULL;
+        if (timed) {
+            free(b);
+            b = timed;
+            len = tl;
+        }
         char *mpd = whole ? rewrite_mpd(b, len, origin, &ol) : NULL;
         free(b);
         if (mpd) {
@@ -646,9 +670,16 @@ static void do_media(int fd, const char *method, const char *target, const char 
     hn += snprintf(hd + hn, sizeof(hd) - (size_t) hn, "Connection: close\r\n\r\n");
     if (send_all(fd, hd, (size_t) hn) == 0 && strcasecmp(method, "HEAD") != 0) {
         char buf[65536];
+        long long got = 0;
         for (;;) {
             ssize_t r = http_read(&c, buf, sizeof(buf));
-            if (r <= 0 || send_all(fd, buf, (size_t) r) != 0) break;
+            if (r <= 0) {
+                if (c.content_length > got)
+                    mt_log("[relay] %s broke off after %lld of %lld bytes", origin, got, c.content_length);
+                break;
+            }
+            got += r;
+            if (send_all(fd, buf, (size_t) r) != 0) break; /* the player does not want the rest */
         }
     }
     http_close(&c);
