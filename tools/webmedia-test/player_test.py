@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Plays videos through the test bench like the browser add-on does, and reads the bench's log.
 
-It checks two things that nobody notices without a TV:
+It checks what nobody notices without a TV:
 
 * webOS 4 keeps the video plane closed until the app has described the picture, and every
   pipeline has a window of its own there.
@@ -46,15 +46,11 @@ def video(epoch, first, seconds, encrypted=False):
     return out
 
 
-class Bench:
-    """The media server with its emulated decoder, and a page's video stream to it"""
+class Stream:
+    """A page's video stream to the media server"""
 
-    def __init__(self, name, seconds, stuck=0, encrypted=False, decode=0):
-        address = "tvf-player-%d-%s" % (os.getpid(), name)
-        env = dict(os.environ, TVF_WEBMEDIA_NAME="@" + address, STUCK=str(stuck),
-                   DECODE_MS=str(decode))
-        self.process = subprocess.Popen([BENCH, str(seconds)], env=env, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, text=True)
+    def __init__(self, address, name, encrypted=False):
+        self.address = address
         self.sink = socket.socket(socket.AF_UNIX)
         for _ in range(100):
             try:
@@ -71,10 +67,25 @@ class Bench:
     def send(self, *messages):
         self.sink.sendall(b"".join(messages))
 
+    def close(self):
+        self.sink.close()
+
+
+class Bench(Stream):
+    """The media server with its emulated decoder, and one stream to it"""
+
+    def __init__(self, name, seconds, stuck=0, encrypted=False, decode=0):
+        address = "tvf-player-%d-%s" % (os.getpid(), name)
+        env = dict(os.environ, TVF_WEBMEDIA_NAME="@" + address, STUCK=str(stuck),
+                   DECODE_MS=str(decode))
+        self.process = subprocess.Popen([BENCH, str(seconds)], env=env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True)
+        super().__init__(address, name, encrypted)
+
     def log(self):
         """Wait for the end of the bench"""
         log = self.process.communicate()[0]
-        self.sink.close()
+        self.close()
         return log
 
 
@@ -178,11 +189,30 @@ def no_key():
     yield "one that waits for the licence is left alone", len(loads(log)) == 1 and " waiting (" in log, log
 
 
+def far_target():
+    """A seek to the end of a long segment: the window is full of video from before the target"""
+    b = Bench("far", 5)
+    b.audio = socket.socket(socket.AF_UNIX)
+    b.audio.connect("\0" + b.address)
+    b.audio.sendall(message(HELLO, {"session": "far", "stream": "audio"}) +
+                    message(CAPS, {"codec": "AAC", "rate": 48000, "channels": 2}) +
+                    message(SEGMENT, struct.pack("<qdI", int(9e9), 1.0, 0)))
+    b.send(play(), message(SEGMENT, struct.pack("<qdI", int(9e9), 1.0, 0)))
+    # 8 Mbit/s: 4 MiB are four seconds, and the page sends no more until something has been taken
+    for i in range(100):
+        pts = i * 40_000_000
+        b.send(message(DATA, struct.pack("<qqqII", pts, pts, 40_000_000, 0 if i % 25 else KEYFRAME, 0) + bytes(40_000)))
+        b.audio.sendall(message(DATA, struct.pack("<qqqII", pts, pts, 40_000_000, KEYFRAME, 0) + bytes(300)))
+    log = b.log()
+    b.audio.close()
+    yield "it is loaded without the sound at the target", loads(log) == [("0.000", "9.000")], log
+
+
 def check(scenario):
     return [(what, ok and "Sanitizer" not in log and "runtime error" not in log, log) for what, ok, log in scenario()]
 
 
-scenarios = [plane, never_starts, short_video, gives_up, slow_decoder, starved, paused, no_key]
+scenarios = [plane, never_starts, short_video, gives_up, slow_decoder, starved, paused, no_key, far_target]
 failed = 0
 with ThreadPoolExecutor(len(scenarios)) as pool:
     for results in pool.map(check, scenarios):

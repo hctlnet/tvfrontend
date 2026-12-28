@@ -848,8 +848,13 @@ static int plan_load(wm_session *s) {
         /* sound before the first picture */
         while (a->qh && a->qh->pts < (wanted > base ? wanted : base)) skip_head(a);
         send_ack(a);
-        if (!a->qh && !a->eos) return 0;
-        if (!a->qh) a = NULL;
+        /* The sound at the target is still to come. If the video has used up its
+         * credit (see reaches_target), the page cannot send any more until the
+         * decoder takes some of it: load now, feed_one drops the sound before
+         * the target */
+        int full = v && v->qbytes >= WINDOW_VIDEO / 2;
+        if (!a->qh && !a->eos && !full) return 0;
+        if (!a->qh && a->eos) a = NULL;
     }
     if (!a && !v) return 0;
     if (!v) base = a->qh->pts;
