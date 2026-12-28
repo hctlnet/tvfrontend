@@ -358,8 +358,7 @@ picture watchdog retries after 10 s as for any channel without a picture. When t
 gives up on the descrambler it restarts the service every few seconds: each new start of
 the same channel keeps the reception values, and if the HbbTV start (after 5 s on the
 channel) found no AIT yet, it runs once more as soon as the AIT arrives.
-If TVF cannot reach the server, the message says to hold green (or red, with "HbbTV
-first") for the settings.
+If TVF cannot reach the server, the message says to hold red for the settings.
 
 ## Kore (Kodi remote)
 
