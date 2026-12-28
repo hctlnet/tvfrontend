@@ -636,6 +636,38 @@
   }
   numberTracks();
 
+  // A live stream has the duration Infinity (TS 102 796, 9.4.2). WebKit gives it only to streams that
+  // come without a length. The manifest of a DASH or HLS stream has one, so the duration of a live
+  // stream is 0 there, and after a pause it is the time of that pause. When the metadata is loaded,
+  // the duration of a recording is known, so 0 can only be a live stream.
+  function liveDuration() {
+    var proto = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+    var native = proto && Object.getOwnPropertyDescriptor(proto, 'duration');
+    var ended = proto && Object.getOwnPropertyDescriptor(proto, 'ended');
+    if (!native || !native.get || !ended || !ended.get) return;
+    // while a live stream plays, WebKit's duration follows the position, so that its "ended" is
+    // true all the time; only the event tells the real end
+    ['ended', 'playing', 'seeking'].forEach(function (name) {
+      window.addEventListener(name, function (e) { e.target._tvfEnded = name === 'ended'; }, true);
+    });
+    function check(e) {
+      var el = e.target;
+      if (!(el instanceof window.HTMLMediaElement)) return;
+      el._tvfEnded = false;
+      el._tvfLive = e.type === 'loadedmetadata' && /^[^?#]*\.(mpd|m3u8)([?#;]|$)/i.test(el.currentSrc) && native.get.call(el) === 0;
+    }
+    ['loadstart', 'emptied', 'loadedmetadata'].forEach(function (name) { window.addEventListener(name, check, true); });
+    Object.defineProperty(proto, 'duration', {
+      configurable: true, enumerable: native.enumerable,
+      get: function () { return this._tvfLive && !this._tvfEnded ? Infinity : native.get.call(this); }
+    });
+    Object.defineProperty(proto, 'ended', {
+      configurable: true, enumerable: ended.enumerable,
+      get: function () { return this._tvfLive ? !!this._tvfEnded : ended.get.call(this); }
+    });
+  }
+  liveDuration();
+
   // Seconds that dash.js has to stay behind the live point, or NaN for its own default. A live
   // manifest that lists its segments one by one gets old until dash.js loads it again after
   // minimumUpdatePeriod. A player that is closer to the live point than that reaches the end

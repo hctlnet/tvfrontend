@@ -457,6 +457,14 @@ of this frame finds video in the buffer and may not load any more.
 `SourceBuffer.appendBuffer()`. MP4 does not allow the 0, but some players that build their MP4 in the
 page use it. GStreamer (`qtdemux`) drops the media data of such a track, so the buffer stays empty.
 
+`polyfill.js` reports the duration `Infinity` for a live stream whose manifest a page gives to a `<video>`
+element directly. WebKit's own value is 0 there, because the manifest itself has a length, and after a
+pause it is the time of that pause. While the stream plays, WebKit's duration follows the position, so
+that its `ended` is true all the time; for these streams `polyfill.js` sets `ended` from the `ended` event
+instead. Since web package 1.261226.2300 WebKit itself reports `Infinity` there, and these replacements do nothing.
+`seekable` still ends at the last position played and does not show the time-shift window
+(TS 102 796, 9.4.2).
+
 For the pages the relay is an HTTP proxy. It asks the servers to keep the connection open, as a
 browser does, and finds the end of an answer itself (length, chunks). There are servers that cut
 their files short after a request with `Connection: close`.
