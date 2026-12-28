@@ -18,6 +18,7 @@
 #define NEAR_DEG 0.5         /* a satellite this close is the one the dish points to */
 #define MAX_SATS 128
 #define OVERLAY_AFTER_MS 700 /* the small picture: not for a dish that only corrects a little */
+#define THERE 5              /* counts: a motor runs on a little after it was stopped */
 
 typedef struct {
     double lon;
@@ -28,6 +29,8 @@ typedef struct {
 static char g_url[160]; /* "http://host[:port]", "" = none */
 static sat g_sats[MAX_SATS];
 static int g_nsats, sats_asked;
+static dish_place g_places[DISH_SLOTS];
+static int g_nplaces, places_read; /* read: as the positioner has them now */
 static unsigned g_who;
 static dish_state st = {.left_s = -1};
 static void (*g_change)(void);
@@ -37,6 +40,18 @@ static int asking;
 static uint32_t asked_at, got_at, turning_since;
 static double px, py, vx, vy, shown_lon;
 static int tx, ty, have_pos, shown_ok;
+static unsigned commands; /* a status asked for before the last command tells nothing about it */
+
+/* where a command sends the dish, and the steps by hand */
+static int goal_x, goal_y, have_goal;
+static struct {
+    int on, x, y;    /* the place aimed at, while the dish turns there */
+    int busy, again; /* a request is on its way, and the place changed since */
+    int size;        /* of STEPS */
+    dish_cb cb;
+    void *user;
+} hand;
+static const int STEPS[] = {1, 2, 5, 10, 25};
 
 static lv_timer_t *g_timer;
 
@@ -92,17 +107,40 @@ static double jnum(const cJSON *o, const char *k, double def) {
     return cJSON_IsNumber(i) ? i->valuedouble : def;
 }
 
+static void changed(void) {
+    if (g_change) g_change();
+}
+
+/* from the east to the west, those without a longitude last */
+static int from_east(const void *a, const void *b) {
+    const dish_place *p = a, *q = b;
+    if (!isnan(p->lon) != !isnan(q->lon)) return isnan(p->lon) ? 1 : -1;
+    if (!isnan(p->lon) && p->lon != q->lon) return p->lon > q->lon ? -1 : 1;
+    return p->slot - q->slot;
+}
+
 static void on_sats(void *user, int status, const char *body, size_t len) {
     (void) user;
     cJSON *j = status == 200 && body ? cJSON_ParseWithLength(body, len) : NULL;
     const cJSON *e;
-    int n = 0;
-    if (!j) {
+    int n = 0, all = 0;
+    if (!cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(j, "satellites"))) {
+        cJSON_Delete(j);
         sats_asked = 0; /* once more with the next status */
         return;
     }
     cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(j, "satellites")) {
         const cJSON *name = cJSON_GetObjectItemCaseSensitive(e, "name"), *lon = cJSON_GetObjectItemCaseSensitive(e, "lon");
+        if (all < DISH_SLOTS) {
+            dish_place *p = &g_places[all++];
+            p->slot = (int) jnum(e, "slot", -1);
+            snprintf(p->name, sizeof(p->name), "%s", cJSON_IsString(name) ? name->valuestring : "");
+            p->lon = cJSON_IsNumber(lon) ? lon->valuedouble : NAN;
+            p->x = (int) jnum(e, "x", 0);
+            p->y = (int) jnum(e, "y", 0);
+            p->hv = (int) jnum(e, "pol_hv", -1);
+            p->lr = (int) jnum(e, "pol_lr", -1);
+        }
         if (n == MAX_SATS || !cJSON_IsNumber(lon)) continue;
         g_sats[n].lon = lon->valuedouble;
         g_sats[n].x = (int) jnum(e, "x", 0);
@@ -113,11 +151,11 @@ static void on_sats(void *user, int status, const char *body, size_t len) {
     cJSON_Delete(j);
     qsort(g_sats, (size_t) n, sizeof(*g_sats), by_x);
     g_nsats = n;
-    mt_log("[dish] %d satellites", n);
-}
-
-static void changed(void) {
-    if (g_change) g_change();
+    qsort(g_places, (size_t) all, sizeof(*g_places), from_east);
+    g_nplaces = all;
+    places_read = 1;
+    mt_log("[dish] %d places, %d with a longitude", all, n);
+    changed();
 }
 
 static void redraw(void) {
@@ -126,8 +164,11 @@ static void redraw(void) {
 }
 
 static void on_status(void *user, int status, const char *body, size_t len) {
-    (void) user;
     asking = 0;
+    if ((unsigned) (uintptr_t) user != commands) {
+        asked_at = 0;
+        return;
+    }
     cJSON *j = status == 200 && body ? cJSON_ParseWithLength(body, len) : NULL;
     const cJSON *x = cJSON_GetObjectItemCaseSensitive(j, "x");
     if (!cJSON_IsNumber(x)) {
@@ -165,6 +206,10 @@ static void on_status(void *user, int status, const char *body, size_t len) {
     st.known = 1;
     st.failed = 0;
     st.turning = turning;
+    st.x = (int) px;
+    st.y = (int) py;
+    st.uncertain = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "position_uncertain"));
+    if (!turning && !hand.busy) hand.on = 0;
     st.lon = g_nsats > 1 ? lon_of(px) : jnum(j, "lon", 0);
     const sat *a = turning ? NULL : sat_at(st.lon, NEAR_DEG);
     snprintf(st.at, sizeof(st.at), "%s", a ? a->name : "");
@@ -443,7 +488,7 @@ static void tick(lv_timer_t *t) {
         asking = 1;
         asked_at = lv_tick_get() ? lv_tick_get() : 1;
         snprintf(u, sizeof(u), "%s/api/status", g_url);
-        fetch_get(u, on_status, NULL);
+        fetch_get(u, on_status, (void *) (uintptr_t) commands);
     }
     int busy = glide();
     if (busy) redraw();
@@ -489,4 +534,173 @@ void dish_init(const char *addr) {
     g_over[1].v = skin_view_new("dish_page", lv_screen_active(), built, (void *) (intptr_t) 1);
     g_timer = lv_timer_create(tick, REST_MS, NULL);
     lv_timer_pause(g_timer);
+}
+
+/* ---------------- the stored places, commands ---------------- */
+
+int dish_places(const dish_place **list) {
+    *list = g_places;
+    return g_nplaces;
+}
+
+int dish_places_read(void) { return places_read; }
+
+void dish_reload(void) {
+    sats_asked = places_read = 0;
+    asked_at = 0;
+}
+
+const dish_place *dish_place_of(int slot) {
+    for (int i = 0; i < g_nplaces; i++)
+        if (g_places[i].slot == slot) return &g_places[i];
+    return NULL;
+}
+
+enum { MOVES = 1, STORES = 2 };
+typedef struct {
+    int what;
+    dish_cb cb;
+    void *user;
+} command;
+
+static void on_command(void *user, int status, const char *body, size_t len) {
+    command *c = user;
+    cJSON *j = body && len ? cJSON_ParseWithLength(body, len) : NULL;
+    const cJSON *e = cJSON_GetObjectItemCaseSensitive(j, "error");
+    const char *err = NULL;
+    if (status == 401) err = _("The positioner wants its password: give its address as admin:password@address");
+    else if (!status) err = _("The positioner does not answer");
+    else if (status < 200 || status >= 300 || !j || cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "success")))
+        err = cJSON_IsString(e) ? e->valuestring : _("The positioner refuses this");
+    commands++;
+    asked_at = 0; /* at once: where it stands now */
+    if (err) {
+        mt_log("[dish] the positioner refuses (HTTP %d): %s", status, err);
+    } else if (c->what == MOVES) {
+        have_goal = cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(j, "x"));
+        goal_x = (int) jnum(j, "x", 0);
+        goal_y = (int) jnum(j, "y", 0);
+        if (!st.turning) turning_since = lv_tick_get();
+        st.turning = 1; /* (until the first answer says that it stands) */
+    } else if (c->what == STORES) {
+        sats_asked = places_read = 0;
+    }
+    if (g_timer) lv_timer_ready(g_timer);
+    if (c->cb) c->cb(c->user, err);
+    cJSON_Delete(j);
+    free(c);
+    changed();
+}
+
+static command *command_new(int what, dish_cb cb, void *user) {
+    command *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->what = what;
+    c->cb = cb;
+    c->user = user;
+    return c;
+}
+
+static const char *url_of(const char *path) {
+    static char u[200];
+    snprintf(u, sizeof(u), "%s%s", g_url, path);
+    return u;
+}
+
+void dish_goto_slot(int slot, dish_cb cb, void *user) {
+    char s[16];
+    command *c = command_new(MOVES, cb, user);
+    if (!c) return;
+    snprintf(s, sizeof(s), "%d", slot);
+    hand.on = have_goal = 0;
+    mt_log("[dish] to place %d", slot);
+    fetch_post(url_of("/api/goto"), on_command, c, "slot", s, NULL);
+}
+
+void dish_goto_lon(double lon, dish_cb cb, void *user) {
+    char s[24];
+    command *c = command_new(MOVES, cb, user);
+    if (!c) return;
+    snprintf(s, sizeof(s), "%.2f", lon);
+    hand.on = have_goal = 0;
+    mt_log("[dish] to %s degrees", s);
+    fetch_post(url_of("/api/goto"), on_command, c, "lon", s, NULL);
+}
+
+void dish_stop(dish_cb cb, void *user) {
+    command *c = command_new(0, cb, user);
+    if (!c) return;
+    hand.on = hand.again = 0;
+    mt_log("[dish] stop");
+    fetch_post(url_of("/api/stop"), on_command, c, NULL);
+}
+
+int dish_arrived(void) {
+    if (st.turning) return 0;
+    return !have_goal || (abs(st.x - goal_x) <= THERE && abs(st.y - goal_y) <= THERE) ? 1 : -1;
+}
+
+int dish_step_size(void) { return STEPS[hand.size]; }
+void dish_step_next(void) { hand.size = (hand.size + 1) % (int) (sizeof(STEPS) / sizeof(STEPS[0])); }
+
+static void hand_send(void);
+
+static void on_hand(void *user, const char *err) {
+    (void) user;
+    hand.busy = 0;
+    if (err) hand.on = hand.again = 0;
+    if (hand.again) hand_send();
+    else if (hand.cb) hand.cb(hand.user, err);
+}
+
+static void hand_send(void) {
+    char x[16], y[16];
+    command *c = command_new(MOVES, on_hand, NULL);
+    if (!c) return;
+    hand.busy = 1;
+    hand.again = 0;
+    snprintf(x, sizeof(x), "%d", hand.x);
+    snprintf(y, sizeof(y), "%d", hand.y);
+    fetch_post(url_of("/api/goto"), on_command, c, "x", x, "y", y, NULL);
+}
+
+void dish_step(int east, int north, dish_cb cb, void *user) {
+    if (!have_pos) return;
+    if (!hand.on) { /* from where it stands, or is going to */
+        hand.x = st.turning && st.going ? tx : st.x;
+        hand.y = st.turning && st.going ? ty : st.y;
+        hand.on = 1;
+    }
+    hand.x = LV_CLAMP(0, hand.x + east * dish_step_size(), 65535);
+    hand.y = LV_CLAMP(0, hand.y + north * dish_step_size(), 65535);
+    hand.cb = cb;
+    hand.user = user;
+    if (hand.busy) hand.again = 1;
+    else hand_send();
+}
+
+void dish_store(int slot, const char *name, double lon, const dish_place *at, dish_cb cb, void *user) {
+    char s[16], l[24], x[16], y[16], hv[16], lr[16];
+    command *c = command_new(STORES, cb, user);
+    if (!c) return;
+    snprintf(s, sizeof(s), "%d", slot);
+    snprintf(l, sizeof(l), "%g", lon);
+    if (at) {
+        snprintf(x, sizeof(x), "%d", at->x);
+        snprintf(y, sizeof(y), "%d", at->y);
+        snprintf(hv, sizeof(hv), "%d", at->hv);
+        snprintf(lr, sizeof(lr), "%d", at->lr);
+    }
+    mt_log("[dish] stores place %d: %s", slot, at ? "with given counts" : "where the dish stands");
+    fetch_post(url_of("/api/satellite"), on_command, c, "slot", s, "name", name, "lon", isnan(lon) ? NULL : l, "x", at ? x : NULL,
+               "y", at ? y : NULL, "pol_hv", at && at->hv >= 0 ? hv : NULL, "pol_lr", at && at->lr >= 0 ? lr : NULL, NULL);
+}
+
+void dish_delete(int slot, dish_cb cb, void *user) {
+    char s[16];
+    command *c = command_new(STORES, cb, user);
+    if (!c) return;
+    snprintf(s, sizeof(s), "%d", slot);
+    mt_log("[dish] deletes place %d", slot);
+    fetch_post(url_of("/api/satellite/delete"), on_command, c, "slot", s, NULL);
 }

@@ -10,10 +10,11 @@
  * sig.mux, sig.cn, sig.cn_u (the C/N and its unit), sig.lvl, sig.lvl_u,
  * sig.cn_bar, sig.lvl_bar (0-1000), sig.best, sig.need, sig.state and the
  * boxes "scope.cn" and "scope.lvl"; dish (the picture of the dish is
- * shown: box "sky") with dish.at, dish.lon, dish.state, dish.sub, dish.on;
+ * shown: box "sky") with dish.at, dish.lon, dish.state, dish.sub, dish.on, dish.adjust (a page of setup.c shows it);
  * list "sections" (kind "section"): label, cur, sel; list "rows" (kind "row"):
  * sel, name, sub, c1, c2, c3, bar (0-1000, empty: none), st (the state: ok,
- * warn, bad, busy = waits, run = being scanned, off, empty: none), action (the row does something).
+ * warn, bad, busy = waits, run = being scanned, off, empty: none), action (the row does something); the keyboard of
+ * the pages of setup.c: edit, edit.num, edit.title, edit.text and the lists "keyrows" and "padrows" as in "settings".
  * Params: rows (of a page).
  */
 #include "server.h"
@@ -23,6 +24,7 @@
 #include "keys.h"
 #include "log.h"
 #include "muxhold.h"
+#include "setup.h"
 #include "skin.h"
 #include "spectrum.h"
 #include "tvhapi.h"
@@ -42,8 +44,8 @@
 #define HOLD_AFTER_MS 400 /* the pause after CH+/- before the tuner of the next transponder is asked for */
 
 typedef enum { S_TUNERS, S_NETS, S_BLIND, S_LNB, S_DISH, S_N } section;
-typedef enum { V_TUNERS, V_SIGNAL, V_NETS, V_MUXES, V_SERVICES, V_BLIND, V_LNB, V_ALIGN, V_CARRIERS, V_DISH } view_id;
-typedef enum { ST_NONE, ST_OK, ST_WARN, ST_BAD, ST_BUSY, ST_OFF, ST_RUN } state;
+typedef enum { V_TUNERS, V_SIGNAL, V_NETS, V_MUXES, V_SERVICES, V_BLIND, V_LNB, V_ALIGN, V_CARRIERS, V_DISH, V_SETUP } view_id;
+typedef server_state state;
 
 static const char *const ST_NAME[] = {"", "ok", "warn", "bad", "busy", "off", "run"};
 static const char *const SECTION_NAME[] = {N_("Tuners"), N_("Networks and scan"), N_("Blind scan"), N_("LNB alignment"),
@@ -335,29 +337,34 @@ static void bits_text(double bps, char *out, size_t n) {
 
 /* the tuners of a card differ only at the end of a long name: "Maker Card 1234 #3 : DVB-S #0" becomes "#3 : DVB-S #0",
  * unless two tuners would be called the same then */
-static void short_tuner_names(void) {
-    for (int i = 0; i < nrows; i++) {
-        const char *a = jstr(rows[i].j, "input");
-        size_t word = strcspn(a, " "), l = strlen(a);
-        int same = 0;
-        if (l <= 28 || !a[word]) continue;
-        for (int k = 0; k < nrows; k++) {
-            const char *b = jstr(rows[k].j, "input");
-            size_t c = 0;
-            if (k == i || strncmp(a, b, word + 1)) continue;
-            while (c < l && a[c] == b[c]) c++;
-            l = c;
-            same = 1;
-        }
-        while (l && a[l - 1] != ' ') l--;
-        if (!same || !l) continue;
-        for (int k = 0; k < nrows; k++) {
-            const char *b = jstr(rows[k].j, "input");
-            size_t n = strlen(b), m = strlen(a + l);
-            if (k != i && strncmp(a, b, word + 1) && n >= m && !strcmp(b + n - m, a + l)) same = 0;
-        }
-        if (same) copy(rows[i].name, sizeof(rows[i].name), a + l);
+const char *server_short_name(const char *const *all, int n, int i) {
+    const char *a = all[i];
+    size_t word = strcspn(a, " "), l = strlen(a);
+    int same = 0;
+    if (l <= 28 || !a[word]) return a;
+    for (int k = 0; k < n; k++) {
+        const char *b = all[k];
+        size_t c = 0;
+        if (!strcmp(a, b) || strncmp(a, b, word + 1)) continue;
+        while (c < l && a[c] == b[c]) c++;
+        l = c;
+        same = 1;
     }
+    while (l && a[l - 1] != ' ') l--;
+    if (!same || !l) return a;
+    for (int k = 0; k < n; k++) {
+        const char *b = all[k];
+        size_t bl = strlen(b), m = strlen(a + l);
+        if (strncmp(a, b, word + 1) && bl >= m && !strcmp(b + bl - m, a + l)) return a;
+    }
+    return a + l;
+}
+
+static void short_tuner_names(void) {
+    const char *all[64];
+    int n = LV_MIN(nrows, 64);
+    for (int i = 0; i < n; i++) all[i] = jstr(rows[i].j, "input");
+    for (int i = 0; i < n; i++) copy(rows[i].name, sizeof(rows[i].name), server_short_name(all, n, i));
 }
 
 static void fill_tuners(void) {
@@ -428,7 +435,8 @@ static int net_scans(const char *name) {
 static void fill_networks(int sat_only) {
     const cJSON *e;
     cJSON_ArrayForEach(e, jget(doc_nets, "entries")) {
-        if (!jnum(e, "enabled") || (sat_only && !is_sat(e))) continue;
+        int off = !jnum(e, "enabled");
+        if (sat_only && (off || !is_sat(e))) continue;
         trow *r = add_row(jstr(e, "uuid"), e);
         if (!r) return;
         double pos = orbital(jstr(e, "orbital_pos"));
@@ -438,7 +446,8 @@ static void fill_networks(int sat_only) {
         snprintf(r->c1, sizeof(r->c1), "%d", (int) jnum(e, "num_mux"));
         snprintf(r->c2, sizeof(r->c2), "%d", (int) jnum(e, "num_svc"));
         if (q) snprintf(r->c3, sizeof(r->c3), _("%d to scan"), q);
-        r->st = !q ? ST_NONE : net_scans(jstr(e, "networkname")) ? ST_RUN : ST_BUSY;
+        else if (off) snprintf(r->c3, sizeof(r->c3), "%s", _("off"));
+        r->st = off ? ST_OFF : !q ? ST_NONE : net_scans(jstr(e, "networkname")) ? ST_RUN : ST_BUSY;
         r->order = isnan(pos) ? 1000 : pos;
     }
     sort_rows();
@@ -963,6 +972,7 @@ static void fill(void) {
     case V_SERVICES: fill_services(); break;
     case V_ALIGN: fill_align(); break;
     case V_CARRIERS: fill_carriers(); break;
+    case V_SETUP: setup_fill(); break;
     case V_SIGNAL:
     case V_DISH: break;
     }
@@ -976,6 +986,8 @@ static void fill(void) {
     if (sel >= nrows) sel = nrows - 1;
     if (sel < 0) sel = 0;
 }
+
+static setup_frame sf; /* of the page of setup.c that is open */
 
 /* the lines about the selected row */
 static void details(void) {
@@ -1069,6 +1081,8 @@ static void details(void) {
         else if (!strcmp(s, "failed")) snprintf(d[1], sizeof(d[1]), _("The alignment failed: %s"), jstr(run, "error"));
         if (r && !strncmp(r->id, "khz", 3))
             snprintf(d[2], sizeof(d[2]), "%s", _("Digits: the frequency at which the satellite sends it. Left/right: 1 kHz less or more"));
+    } else if (cur == V_SETUP) {
+        memcpy(d, sf.d, sizeof(d));
     }
     skin_str(v, "d1", d[0]);
     skin_str(v, "d2", d[1]);
@@ -1085,7 +1099,7 @@ static void head(const char *name, const char *sub, const char *c1, const char *
 
 static void hints(const char *ok, const char *red, const char *green, const char *yellow, const char *blue) {
     if (in_secs) { /* (the keys are in the list of the areas) */
-        skin_str(v, "foot", cur == V_DISH ? _("Up/down section  \xC2\xB7  Back close")
+        skin_str(v, "foot", cur == V_DISH ? _("Up/down section  \xC2\xB7  OK stored places  \xC2\xB7  Back close")
                                           : _("Up/down section  \xC2\xB7  OK or right into it  \xC2\xB7  Back close"));
         red = green = yellow = blue = "";
     } else {
@@ -1122,7 +1136,7 @@ static void frame(void) {
         snprintf(p, sizeof(p), "%s", _("Networks"));
         if (queue_all()) snprintf(c, sizeof(c), _("%d transponders waiting"), queue_all());
         head(_("Network"), "", _("Transponders"), _("Services"), "");
-        hints(_("OK transponders"), "", _("Scan"), "", cap_blind && nrows && is_sat(rows[sel].j) ? _("Spectrum") : "");
+        hints(_("OK transponders"), nrows ? _("Edit") : "", nrows ? _("Scan") : "", doc_nets ? _("New network") : "", cap_blind && nrows && is_sat(rows[sel].j) ? _("Spectrum") : "");
         break;
     }
     case V_BLIND:
@@ -1160,6 +1174,12 @@ static void frame(void) {
         snprintf(p, sizeof(p), "%s", _("Dish"));
         head("", "", "", "", "");
         hints("", "", "", "", "");
+        break;
+    case V_SETUP:
+        snprintf(p, sizeof(p), "%s", sf.path);
+        snprintf(c, sizeof(c), "%s", sf.count);
+        head(sf.head[0], sf.head[1], sf.head[2], sf.head[3], sf.head[4]);
+        hints(sf.ok, sf.red, sf.green, sf.yellow, sf.blue);
         break;
     }
     skin_str(v, "path", p);
@@ -1257,16 +1277,20 @@ static void render(void) {
     skin_list_end(v, "rows");
 
     const char *msg = "";
-    if (cur == V_DISH) msg = ""; /* (not from tvheadend) */
+    if (cur == V_SETUP) setup_texts(nrows ? rows[sel].id : "", &sf);
+    int sky = cur == V_DISH || (cur == V_SETUP && sf.dish);
+    if (sky) msg = ""; /* (not from tvheadend) */
+    else if (cur == V_SETUP) msg = nrows ? "" : sf.msg;
     else if (!strcmp(g_err, "noaccess")) msg = _("tvheadend refuses this: the user of TVF needs the admin right there");
     else if (g_err[0]) msg = _("tvheadend does not answer");
     else if (cur != V_SIGNAL && !nrows)
         msg = loading ? _("Loading\xE2\x80\xA6") : cur == V_TUNERS ? _("tvheadend has no tuner") : _("There is nothing here");
     skin_str(v, "msg", msg);
-    skin_int(v, "table", cur != V_DISH && cur != V_SIGNAL && !msg[0]);
-    skin_int(v, "dish", cur == V_DISH);
+    skin_int(v, "table", !sky && cur != V_SIGNAL && !msg[0]);
+    skin_int(v, "dish", sky);
+    skin_int(v, "dish.adjust", cur == V_SETUP);
     skin_int(v, "sig", cur == V_SIGNAL && !msg[0]);
-    if (cur == V_DISH) show_dish();
+    if (sky) show_dish();
     if (cur == V_SIGNAL) show_signal();
     frame();
     show_progress(); /* (its strip stands where the count is) */
@@ -1400,6 +1424,7 @@ static void refresh(void) {
         tvhapi_call("mpegts/network/lnb_align_status", on_align, g, "uuid", net_id, "lnb", al.lnb[0] ? al.lnb : NULL, NULL);
         break;
     case V_DISH: break;
+    case V_SETUP: shown(); break;
     }
 }
 
@@ -1416,13 +1441,65 @@ static void open_view(view_id which) {
     sel = scroll = 0;
     nrows = 0;
     due = 0;
-    loading = reload && which != V_DISH;
+    loading = reload && which != V_DISH && which != V_SETUP;
     dish_watch(DISH_PAGE, which == V_DISH);
+    if (which != V_SETUP) setup_closed();
     if (!reload) ask_again(1000);
     fill();
     render();
-    if (reload) refresh();
+    if (reload && which != V_SETUP) refresh();
 }
+
+/* ---------------- for setup.c ---------------- */
+
+void server_row(const char *id, const char *name, const char *sub, const char *c1, const char *c2, const char *c3, server_state st,
+                int action) {
+    trow *r = add_row(id, NULL);
+    if (!r) return;
+    copy(r->name, sizeof(r->name), name);
+    copy(r->sub, sizeof(r->sub), sub ? sub : "");
+    snprintf(r->c1, sizeof(r->c1), "%s", c1 ? c1 : "");
+    copy(r->c2, sizeof(r->c2), c2 ? c2 : "");
+    snprintf(r->c3, sizeof(r->c3), "%s", c3 ? c3 : "");
+    r->st = st;
+    r->action = action;
+}
+
+void server_setup(const char *row) {
+    if (!vis) return;
+    in_secs = 0;
+    snprintf(want_id, sizeof(want_id), "%s", row ? row : "");
+    open_view(V_SETUP);
+}
+
+void server_setup_changed(const char *row) {
+    if (!vis || cur != V_SETUP) return;
+    if (row) snprintf(want_id, sizeof(want_id), "%s", row);
+    shown();
+}
+
+/* the section a page of setup.c leads to */
+static void section_mark(int which) {
+    for (int i = 0; i < nsecs; i++)
+        if (secs[i] == which) sec = i;
+}
+
+void server_networks(const char *net) {
+    if (!vis) return;
+    section_mark(S_NETS);
+    snprintf(want_id, sizeof(want_id), "%s", net ? net : "");
+    set_doc(&doc_nets, NULL);
+    open_view(V_NETS);
+}
+
+void server_dish(void) {
+    if (!vis) return;
+    section_mark(S_DISH);
+    in_secs = 1; /* (there is nothing to choose on that page) */
+    open_view(V_DISH);
+}
+
+int server_can_scan_blind(void) { return cap_blind; }
 
 /* ---------------- questions ---------------- */
 
@@ -1459,6 +1536,7 @@ static const char *failure(const char *err) {
     return !strcmp(err, "noaccess") ? _("tvheadend refuses this: the user of TVF needs the admin right there")
                                     : _("tvheadend does not answer");
 }
+const char *server_failure(const char *err) { return failure(err); }
 
 static void on_in_use(void *user, const cJSON *j, const char *err) {
     if (!vis || !q.pending || (unsigned) (uintptr_t) user != q.serial) return;
@@ -1471,7 +1549,7 @@ static void on_in_use(void *user, const cJSON *j, const char *err) {
     char text[1280], t[200];
     const cJSON *s;
     int n = cJSON_GetArraySize(jget(j, "entries")), k = 0;
-    const char *own = q.takes && act.live_on && act.live_on() ? _("TVF stops its own picture for it until this page is closed.") : "";
+    const char *own = q.takes > 0 && act.live_on && act.live_on() ? _("TVF stops its own picture for it until this page is closed.") : "";
     snprintf(text, sizeof(text), "%s%s%s%s%s", q.text, q.text[0] ? "\n" : "", own, own[0] ? "\n" : "",
              n ? _("Receiving at the moment:") : _("Nobody receives through this server at the moment."));
     /* viewers and recordings first, then what tvheadend does for itself (scans, transponders kept ready) */
@@ -1490,7 +1568,7 @@ static void on_in_use(void *user, const cJSON *j, const char *err) {
     const char *l[7];
     for (int i = 0; i < q.n; i++) l[i] = q.answer[i];
     l[q.n] = _("Cancel");
-    choice_open_text(q.title, text, l, q.n + 1, n ? q.n : 0, on_answer, NULL);
+    choice_open_text(q.title, text, l, q.n + 1, n || q.takes < 0 ? q.n : 0, on_answer, NULL);
 }
 
 void server_ask(const char *title, const char *text, const char *const *answers, int n, int takes, choice_cb cb,
@@ -1962,6 +2040,7 @@ static int back(void) {
         snprintf(want_id, sizeof(want_id), "%s", al.band ? "mux1" : "mux0");
         open_view(V_ALIGN);
         return 1;
+    case V_SETUP: return setup_key(KEY_BACK, nrows ? rows[sel].id : "");
     default: return 0;
     }
 }
@@ -1998,7 +2077,10 @@ int server_key(int key) {
         }
         case KEY_OK:
         case KEY_RIGHT:
-            if (cur == V_DISH) break;
+            if (cur == V_DISH) {
+                setup_places();
+                break;
+            }
             in_secs = 0;
             render();
             break;
@@ -2008,6 +2090,7 @@ int server_key(int key) {
         return 1;
     }
     if (cur == V_ALIGN && align_key(key)) return 1;
+    if (cur == V_SETUP && setup_key(key, nrows ? rows[sel].id : "")) return 1;
     if (cur == V_SIGNAL) {
         if (key == KEY_CH_UP || key == KEY_CH_DOWN || key == KEY_UP || key == KEY_DOWN)
             signal_step(key == KEY_CH_UP || key == KEY_DOWN ? 1 : -1);
@@ -2042,6 +2125,7 @@ int server_key(int key) {
         }
         break;
     case KEY_YELLOW:
+        if (cur == V_NETS && doc_nets) setup_new_network();
         if (cur != V_MUXES) break;
         mux_filter = (mux_filter + 1) % F_N;
         shown();
@@ -2058,6 +2142,11 @@ int server_key(int key) {
         break;
     case KEY_RED:
         if (cur == V_MUXES) signal_ask();
+        if (cur == V_NETS && nrows) {
+            char id[40];
+            snprintf(id, sizeof(id), "%s", rows[sel].id);
+            setup_network(id);
+        }
         if (cur != V_TUNERS) break;
         for (int i = 0; i < nrows; i++) tvhapi_call("status/inputclrstats", NULL, NULL, "uuid", jstr(rows[i].j, "uuid"), NULL);
         for (int i = 0; i < 24; i++)
@@ -2074,6 +2163,7 @@ int server_pointer(int ev, int x, int y) {
     if (choice_visible()) return choice_pointer(ev, x, y);
     if (q.pending) return 1;
     if (spectrum_visible()) return spectrum_pointer(ev, x, y);
+    if (cur == V_SETUP && setup_pointer(ev, x, y)) return 1;
     int s = skin_item_at(v, "sections", x, y);
     if (s >= 0 && s < nsecs) {
         if (ev == PTR_UP) {
@@ -2142,7 +2232,10 @@ static void on_align_probe(void *user, const cJSON *j, const char *err) {
 }
 
 static void on_dish(void) {
-    if (vis && cur == V_DISH) show_dish();
+    if (!vis) return;
+    if (cur == V_DISH) show_dish();
+    else if (cur == V_SETUP) setup_dish_changed();
+    if (spectrum_visible()) spectrum_dish_changed();
 }
 
 /* something here may wait for the dish */
@@ -2183,6 +2276,7 @@ static void built(skin_view *x, void *user) {
 void server_init(const server_actions *a) {
     act = *a;
     v = skin_view_new("server", lv_screen_active(), built, NULL);
+    setup_init(v, act.keyboard);
     spectrum_init();
     dish_on_change(on_dish);
     lv_timer_create(tick, TICK_MS, NULL);
@@ -2215,6 +2309,7 @@ void server_close(void) {
     q.go = 0;
     dish_watch(DISH_PAGE, 0);
     dish_overlay(DISH_SCAN, 0);
+    setup_closed();
     skin_show(v, 0);
     /* (the lists of a large network are not kept for nothing) */
     nrows = 0;
@@ -2232,6 +2327,7 @@ void server_pause(int on) {
     spectrum_pause(on);
     if (!vis) return;
     dish_watch(DISH_PAGE, !on && cur == V_DISH);
+    setup_pause(on);
     if (on) {
         q.pending = 0; /* (nothing starts from behind) */
         q.go = 0;
@@ -2252,7 +2348,7 @@ void server_front(int on) {
 
 int server_visible(void) { return vis; }
 int server_measuring(void) {
-    return vis && (spectrum_live() || cur == V_SIGNAL || (cur == V_DISH && dish_get()->turning) || align_running());
+    return vis && (spectrum_live() || cur == V_SIGNAL || (cur == V_SETUP && setup_turning()) || (cur == V_DISH && dish_get()->turning) || align_running());
 }
 
 void server_show_services(const char *uuid, const char *name) {

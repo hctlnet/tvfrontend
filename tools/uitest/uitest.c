@@ -304,7 +304,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 4 && p; i++, p = strtok_r(NULL, ":", &sv)) part[i] = p;
         tvhapi_init(part[0], part[1], part[2], part[3]);
         dish_init(getenv("UITEST_DISH"));
-        static const server_actions sva = {svc_play, svc_add, settings_return, live_on, live_hold};
+        static const server_actions sva = {svc_play, svc_add, settings_return, live_on, live_hold, keyboard};
         server_init(&sva);
     }
     saver_init();

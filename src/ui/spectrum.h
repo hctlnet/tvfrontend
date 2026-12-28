@@ -11,6 +11,11 @@
 void spectrum_init(void);
 /* ways: "fixed", "rotor", "fixed rotor" or ""; khz, pol: the carrier to select (0: none) */
 void spectrum_open(const char *net_uuid, const char *name, const char *ways, unsigned khz, char pol);
+/* the live view for turning the dish: the arrows move it in steps. own: the network is that of the satellite, else only
+ * its way to the LNB is used and nothing of it is shown. Closed with Back */
+void spectrum_turn(const char *net_uuid, const char *name, int own);
+void spectrum_scan(void); /* asks which blind scan to start */
+void spectrum_dish_changed(void);
 void spectrum_close(void);
 void spectrum_pause(int on); /* TVF is in the background: nothing is asked for, and the live view lets go of its tuners */
 int spectrum_visible(void);
