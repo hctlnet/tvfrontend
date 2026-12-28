@@ -481,7 +481,15 @@ static void on_frame(const cJSON *j) {
 }
 
 void webr_poll(void) {
-    for (;;) {
+    /* Only the messages that are here now. A page that is drawn as fast as the display shows it has
+     * its next image ready as soon as the previous one is on the screen: a loop until the queue is
+     * empty would not come back to the keys while the page moves. push() wakes the main thread for
+     * everything that arrives meanwhile. */
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (const wmsg *m = g_head; m; m = m->next) n++;
+    pthread_mutex_unlock(&g_lock);
+    while (n-- > 0) {
         pthread_mutex_lock(&g_lock);
         wmsg *m = g_head;
         if (m) {
