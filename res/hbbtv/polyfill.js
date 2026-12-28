@@ -567,6 +567,25 @@
     }
   }
 
+  // Seconds that dash.js has to stay behind the live point, or NaN for its own default. A live
+  // manifest that lists its segments one by one gets old until dash.js loads it again after
+  // minimumUpdatePeriod. A player that is closer to the live point than that reaches the end
+  // of the list every time and stands still until the new one arrives.
+  function dashLiveDelay(mpd) {
+    var delay = mpd.minimumUpdatePeriod + 2 * mpd.minBufferTime, listed = false;
+    if (mpd.type !== 'dynamic' || !(delay > mpd.minimumUpdatePeriod)) return NaN;
+    (mpd.Period_asArray || []).forEach(function (period) {
+      (period.AdaptationSet_asArray || []).forEach(function (set) {
+        (set.Representation_asArray || []).forEach(function (rep) {
+          if (rep.SegmentList || (rep.SegmentTemplate && rep.SegmentTemplate.SegmentTimeline)) listed = true;
+        });
+      });
+    });
+    if (!listed || delay <= mpd.suggestedPresentationDelay) return NaN;
+    // at the far end of the time window the segments are about to disappear
+    return delay < (mpd.timeShiftBufferDepth || Infinity) ? delay : NaN;
+  }
+
   function load(el) {
     var a = el.__av, v = a.video, id;
     unload(a);
@@ -580,6 +599,9 @@
           a.dash = window.dashjs.MediaPlayer().create();
           a.dash.on(window.dashjs.MediaPlayer.events.ERROR, function () {
             if (id === a.loadId) setState(el, 6, 1);
+          });
+          a.dash.on(window.dashjs.MediaPlayer.events.MANIFEST_LOADED, function (e) {
+            if (id === a.loadId) a.dash.updateSettings({ streaming: { delay: { liveDelay: dashLiveDelay(e.data) } } });
           });
           a.dash.initialize(v, a.url, a.speed > 0);
         } catch (e) {

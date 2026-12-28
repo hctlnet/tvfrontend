@@ -444,6 +444,10 @@ serves dash.js for its A/V objects (`res/hbbtv/dash.all.min.js`, BSD,
 `LICENSE-dashjs.txt`) at `http://127.0.0.1:8199/f/hbbtv-dash.js`. As before, WebKit
 blocks http scripts on https pages (mixed content).
 
+`polyfill.js` keeps dash.js further behind the live point if a live manifest lists its
+segments one by one and is renewed less often than the delay it suggests. Otherwise the
+player reaches the end of the list and stands still until the next manifest arrives.
+
 The same relay (`src/net/relay.c`) fetches media and licences for LG's own player, which
 cannot use a proxy (`/r/<key>/...`, `/l/<key>/...`). The key is different after every start
 and only valid for one server, and only TVF hands out such addresses. The relay refuses such a request
