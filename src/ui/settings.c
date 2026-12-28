@@ -6,6 +6,7 @@
 #include "keys.h"
 #include "log.h"
 #include "osd.h"
+#include "osk.h"
 #include "prefs.h"
 #include "skin.h"
 #include "ui.h"
@@ -58,18 +59,10 @@ static settings_server servers[MAX_SERVERS];
 static int nservers = -1, srv_sel, searching, apply_pending;
 static char egress_orig[256]; /* hbbtv.egress as stored: rules, direct or proxy URL */
 
-/* on-screen keyboard: a row of it is a string, the keys with a function are characters of their own */
-enum { K_SHIFT = 1, K_SPACE, K_DEL, K_CLEAR, K_DONE };
-static int editing = -1, kr, kc, shift;
-static char ebuf[256];
+/* on-screen keyboard for the row being edited */
+static osk kb;
+static int editing = -1;
 #define KEYBOARD_KEY "ui.keyboard"
-static const char *const KY_V[] = {"auto", "qwerty", "qwertz", "azerty"};
-static const char *const KY_L[] = {N_("Automatic (TV)"), "QWERTY", "QWERTZ", "AZERTY"};
-static const char *const LETTERS[][3] = {{"qwertyuiop", "asdfghjkl-", "zxcvbnm._@"},
-                                         {"qwertzuiop", "asdfghjkl-", "yxcvbnm._@"},
-                                         {"azertyuiop", "qsdfghjklm", "wxcvbn-._@"}};
-static const char *const PAD[] = {"123", "456", "789", "\003" "0\004", "\005"}; /* for numbers */
-static int letters; /* the layout in use */
 
 /* languages: automatic + what res/lang has (i18n_languages) */
 #define MAX_LANGS 16
@@ -163,7 +156,7 @@ static void build_items(void) {
     it = add_choice("ui.lang", N_("Language"), lang_v, lang_l, nl);
     if (it) it->native = 1;
     add_choice("keys.layout", N_("Key layout"), KL_V, KL_L, 2);
-    it = add_choice(KEYBOARD_KEY, N_("On-screen keyboard"), KY_V, KY_L, 4);
+    it = add_choice(KEYBOARD_KEY, N_("On-screen keyboard"), osk_layout_id, osk_layout_name, OSK_LAYOUTS);
     if (it) it->native = it->live = 1;
     int ns = skin_count() < MAX_SKIN_OPTS - 1 ? skin_count() : MAX_SKIN_OPTS - 1;
     gskin_v[0] = "auto";
@@ -263,21 +256,14 @@ static const char *choice_label(const item *t) {
     return t->value;
 }
 
-/* the letters chosen on the page (they need not be saved yet): an index of LETTERS. Automatic: the usual ones of the
- * language of the TV's keyboard, if it does not tell that of TVF's */
+/* the letters chosen on the page (they need not be saved yet) */
 static int letters_chosen(void) {
     const char *v = "auto";
     char l[16] = "";
     for (int i = 0; i < nitems; i++)
         if (items[i].key && !strcmp(items[i].key, KEYBOARD_KEY)) v = items[i].value;
-    for (int k = 1; k < 4; k++)
-        if (!strcmp(v, KY_V[k])) return k - 1;
     if (act.keyboard) act.keyboard(l, sizeof(l));
-    if (!l[0]) snprintf(l, sizeof(l), "%s", i18n_lang());
-    static const char *const QWERTZ[] = {"de", "cs", "hr", "hu", "sk", "sl", "sq"};
-    for (size_t i = 0; i < sizeof(QWERTZ) / sizeof(QWERTZ[0]); i++)
-        if (!strncmp(l, QWERTZ[i], 2)) return 1;
-    return !strncmp(l, "fr", 2) ? 2 : 0;
+    return osk_letters(v, l);
 }
 
 static void value_text(const item *t, char *out, size_t n) {
@@ -285,7 +271,7 @@ static void value_text(const item *t, char *out, size_t n) {
     switch (t->type) {
     case T_CHOICE:
         if (!strcmp(t->key, KEYBOARD_KEY) && !strcmp(t->value, "auto"))
-            snprintf(out, n, "%s: %s", choice_label(t), KY_L[letters_chosen() + 1]);
+            snprintf(out, n, "%s: %s", choice_label(t), osk_layout_name[letters_chosen() + 1]);
         else snprintf(out, n, "%s", choice_label(t));
         break;
     case T_PASSWORD:
@@ -439,66 +425,18 @@ static void section_key(int key) {
 
 static int pad(void) { return editing >= 0 && items[editing].type == T_NUMBER; }
 
-static int krows(void) { return pad() ? 5 : 6; }
-
-static const char *krow(int r) {
-    return pad() ? PAD[r] : r == 0 ? "1234567890" : r < 4 ? LETTERS[letters][r - 1] : r == 4 ? ":/?=&+!#%~" : "\001\002\003\004\005";
-}
-
-static int krow_len(int r) { return (int) strlen(krow(r)); }
-
-static const char *key_text(int r, int c) {
-    static char one[2];
-    char k = krow(r)[c];
-    switch (k) {
-    case K_SHIFT: return shift ? _("abc") : _("ABC");
-    case K_SPACE: return _("Space");
-    case K_DEL: return _("Delete");
-    case K_CLEAR: return _("Clear");
-    case K_DONE: return _("Apply");
-    default: break;
-    }
-    one[0] = shift && k >= 'a' && k <= 'z' ? (char) (k - 'a' + 'A') : k;
-    return one;
-}
-
-/* the keys: their rows once, then what is on them and which is chosen */
-static void osk_render(void) {
-    item *t = editing >= 0 ? &items[editing] : NULL;
-    if (!t) return;
-    skin_str(vs, "edit.title", _(t->label));
+static void show_text(void) {
+    const item *t = &items[editing];
     if (t->type == T_PASSWORD) {
         /* hidden, only the last character to check the input */
         char m[300];
-        size_t o = 0, l = strlen(ebuf);
+        size_t o = 0, l = strlen(kb.text);
         for (size_t i = 0; i + 1 < l && o + 4 < sizeof(m); i++) o += (size_t) snprintf(m + o, sizeof(m) - o, "\xE2\x80\xA2");
-        snprintf(m + o, sizeof(m) - o, "%s|", l ? ebuf + l - 1 : "");
+        snprintf(m + o, sizeof(m) - o, "%s|", l ? kb.text + l - 1 : "");
         skin_str(vs, "edit.text", m);
     } else {
-        skin_fmt(vs, "edit.text", "%s|", ebuf);
+        skin_fmt(vs, "edit.text", "%s|", kb.text);
     }
-    static int made[2]; /* (the letters of all layouts have the same places) */
-    const char *list = pad() ? "padrows" : "keyrows";
-    int *m = &made[pad()];
-    if (!*m) {
-        skin_list_begin(vs, list);
-        for (int r = 0; r < krows(); r++) skin_list_add(vs, list, r == krows() - 1 ? "wide" : "keys");
-        skin_list_end(vs, list);
-    }
-    for (int r = 0; r < krows(); r++) {
-        char key[32];
-        snprintf(key, sizeof(key), "%s.%d.keys", list, r);
-        if (!*m) {
-            skin_list_begin(vs, key);
-            for (int c = 0; c < krow_len(r); c++) skin_list_add(vs, key, "key");
-            skin_list_end(vs, key);
-        }
-        for (int c = 0; c < krow_len(r); c++) {
-            skin_item_str(vs, key, c, "label", key_text(r, c));
-            skin_item_int(vs, key, c, "sel", r == kr && c == kc);
-        }
-    }
-    *m = 1;
 }
 
 /* move the row above the keyboard */
@@ -517,12 +455,10 @@ static void edit_place(void) {
 
 static void edit_start(int i) {
     editing = i;
-    snprintf(ebuf, sizeof(ebuf), "%s", items[i].type == T_NUMBER && !strcmp(items[i].value, "0") ? "" : items[i].value);
-    kr = pad() ? 0 : 1;
-    kc = 0;
-    shift = 0;
-    letters = letters_chosen();
-    osk_render();
+    osk_start(&kb, vs, pad() ? OSK_NUMBER : OSK_TEXT, letters_chosen(),
+              pad() && !strcmp(items[i].value, "0") ? "" : items[i].value, _("Apply"));
+    skin_str(vs, "edit.title", _(items[i].label));
+    show_text();
     skin_int(vs, "edit.num", pad());
     skin_int(vs, "edit", 1);
     edit_place();
@@ -534,9 +470,9 @@ static void edit_end(int keep) {
     if (keep) {
         item *t = &items[editing];
         /* port empty = off (0) */
-        snprintf(t->value, sizeof(t->value), "%s", t->type == T_NUMBER && t->off_empty && !ebuf[0] ? "0" : ebuf);
+        snprintf(t->value, sizeof(t->value), "%s", t->type == T_NUMBER && t->off_empty && !kb.text[0] ? "0" : kb.text);
         /* a fixed proxy entered: that is the choice */
-        if (!strcmp(t->key, EGRESS_PROXY) && ebuf[0])
+        if (!strcmp(t->key, EGRESS_PROXY) && kb.text[0])
             for (int i = 0; i < nitems; i++)
                 if (items[i].type == T_CHOICE && !strcmp(items[i].key, "hbbtv.egress"))
                     snprintf(items[i].value, sizeof(items[i].value), "proxy");
@@ -548,53 +484,10 @@ static void edit_end(int keep) {
     render();
 }
 
-static void type_char(const char *s) {
-    size_t l = strlen(ebuf);
-    if (items[editing].type == T_NUMBER && (s[0] < '0' || s[0] > '9' || l >= 5)) return;
-    if (l + strlen(s) < sizeof(ebuf) - 1) strcat(ebuf, s);
-}
-
-static void press_key(int r, int c) {
-    switch (krow(r)[c]) {
-    case K_SHIFT: shift = !shift; break;
-    case K_SPACE: type_char(" "); break;
-    case K_DEL: {
-        size_t l = strlen(ebuf);
-        if (l) ebuf[l - 1] = 0;
-        break;
-    }
-    case K_CLEAR: ebuf[0] = 0; break;
-    case K_DONE: edit_end(1); return;
-    default: type_char(key_text(r, c)); break;
-    }
-    osk_render();
-}
-
-static int osk_key(int key) {
-    if (key >= KEY_DIGIT0 && key <= KEY_DIGIT0 + 9) {
-        char d[2] = {(char) ('0' + key - KEY_DIGIT0), 0};
-        type_char(d);
-        osk_render();
-        return 1;
-    }
-    switch (key) {
-    case KEY_LEFT: kc = kc > 0 ? kc - 1 : krow_len(kr) - 1; break;
-    case KEY_RIGHT: kc = kc + 1 < krow_len(kr) ? kc + 1 : 0; break;
-    case KEY_UP:
-        kr = kr > 0 ? kr - 1 : krows() - 1;
-        if (kc >= krow_len(kr)) kc = krow_len(kr) - 1;
-        break;
-    case KEY_DOWN:
-        kr = kr < krows() - 1 ? kr + 1 : 0;
-        if (kc >= krow_len(kr)) kc = krow_len(kr) - 1;
-        break;
-    case KEY_OK: press_key(kr, kc); return 1;
-    case KEY_BACK:
-    case KEY_EXIT: edit_end(0); return 1;
-    default: return 1;
-    }
-    osk_render();
-    return 1;
+/* what a key of the keyboard did */
+static void edited(int what) {
+    if (what == OSK_OPEN) show_text();
+    else edit_end(what == OSK_DONE);
 }
 
 /* ---------------- actions ---------------- */
@@ -863,7 +756,10 @@ int settings_key(int key) {
         look_key(key);
         return 1;
     }
-    if (editing >= 0) return osk_key(key);
+    if (editing >= 0) {
+        edited(osk_key(&kb, key));
+        return 1;
+    }
     if (in_secs) {
         section_key(key);
         return 1;
@@ -894,17 +790,7 @@ int settings_pointer(int ev, int x, int y) {
         return 1;
     }
     if (editing >= 0) {
-        const char *list = pad() ? "padrows" : "keyrows";
-        int r = skin_item_at(vs, list, x, y);
-        char key[32];
-        snprintf(key, sizeof(key), "%s.%d.keys", list, r);
-        int c = r >= 0 ? skin_item_at(vs, key, x, y) : -1;
-        if (c >= 0) {
-            kr = r;
-            kc = c;
-            if (ev == PTR_UP) press_key(r, c);
-            else osk_render();
-        }
+        edited(osk_pointer(&kb, ev, x, y));
         return 1;
     }
     int s = skin_item_at(vs, "sections", x, y);

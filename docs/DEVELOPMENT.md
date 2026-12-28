@@ -588,7 +588,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `src/player` | TS demuxer, Starfish binding (`smp_api.cpp`, ACB on webOS 4), HTSP and HTTP feeders, HLS, MP2→PCM |
 | `src/net` | HTSP (`htsp.c`: one connection, subscription routing; `htsmsg.c`), HTTP client (Digest, chunked, Range, TLS, proxy), `fetch.c` (asynchronous GETs), `relay.c` (local proxy for WebKit), `mdns.c`, MD5, SHA-1 |
 | `src/core` | Log, `prefs.c` (settings file), `i18n.c` (UI translations), `ttxdec.c`/`dvbsubdec.c` (teletext and DVB subtitle decoders) |
-| `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
+| `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `osk.c` (on-screen keyboard), `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
 | `third_party` | LVGL (submodule), cJSON, minimp3, stb, Chromium CDM headers |
 | `res/fonts` | Lato (OFL), Bedstead (CC0, teletext) |
 | `res/skins` | the skins: look and layout of the screens as JSON, with their fonts (`src/ui/skin.c`, [SKINS.md](SKINS.md)) |
