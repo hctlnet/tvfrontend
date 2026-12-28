@@ -99,6 +99,7 @@ static struct {
     int busy, again;        /* a request is on its way; what goes after it: 1 the window, 2 the second tuner */
     int with_lock;          /* the one on its way was about the second tuner as well */
     double center, span;    /* kHz */
+    double span_max;        /* the widest window that the tuner can fill, 0 = no limit */
     int pol;
     char path[8];
     double car_khz, car_sr; /* the carrier in it, 0 = none */
@@ -1068,6 +1069,15 @@ static void live_carrier(void) {
 }
 
 static void live_ask(int with_lock);
+static void live_window(double center, double span, int p);
+
+/* the widest window up to this one that the tuner can fill: through Unicable it only gets a user band */
+static double live_fit(double span) {
+    if (live.span_max <= 0 || span <= live.span_max) return span;
+    int k = N_SPANS - 1;
+    while (k > 0 && SPANS[k] * 1000.0 > live.span_max) k--;
+    return SPANS[k] * 1000.0;
+}
 
 static void on_live(void *user, const cJSON *j, const char *err) {
     if (!vis || (unsigned) (uintptr_t) user != gen) {
@@ -1110,6 +1120,11 @@ static void on_live(void *user, const cJSON *j, const char *err) {
         live.have_cnr = 0;
     }
     live.due_ping = lv_tick_get() + PING_MS;
+    live.span_max = jnum(j, "span_max");
+    if (live_fit(live.span) < live.span) {
+        live_window(live.center, live_fit(live.span), live.pol);
+        live.again |= 1;
+    }
     if (first) {
         live.due_comet = lv_tick_get();
         if (live.lock && live.car_khz > 0) live.again |= 2;
@@ -1338,7 +1353,8 @@ static void live_key(int key) {
     case KEY_LEFT: live_changed(live.center - live.span / 8, live.span, live.pol, 0); break;
     case KEY_RIGHT: live_changed(live.center + live.span / 8, live.span, live.pol, 0); break;
     case KEY_UP:
-        if (k < N_SPANS - 1) live_changed(live.center, SPANS[k + 1] * 1000.0, live.pol, 0);
+        if (k < N_SPANS - 1 && live_fit(SPANS[k + 1] * 1000.0) > live.span)
+            live_changed(live.center, live_fit(SPANS[k + 1] * 1000.0), live.pol, 0);
         break;
     case KEY_DOWN:
         if (k > 0) live_changed(live.center, SPANS[k - 1] * 1000.0, live.pol, 0);
