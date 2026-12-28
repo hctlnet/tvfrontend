@@ -1208,11 +1208,11 @@
     createVideoMpegObject: function () { var o = document.createElement('object'); o.type = 'video/mp4'; return o; }
   };
 
-  // transparent background: the webOS app's TV picture lies beneath
+  // The page's own background stays as it is. The view beneath it is transparent, so the TV
+  // picture shows wherever the page does not paint; an application that wants to see it says so
+  // in its style sheet (TS 102 796, 5.3.3.1).
   document.addEventListener('DOMContentLoaded', function () {
     try {
-      document.documentElement.style.background = 'transparent';
-      document.body.style.background = document.body.style.background || 'transparent';
       var vb = document.querySelector('object[type="video/broadcast"]');
       if (vb) watch(vb);
     } catch (e) { /* ignore */ }
