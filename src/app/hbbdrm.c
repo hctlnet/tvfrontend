@@ -120,11 +120,15 @@ const char *hbbdrm_client(void) { return S.client[0] ? S.client : NULL; }
 
 void hbbdrm_on_rights(void (*fn)(int, const char *)) { S.on_rights = fn; }
 
+static void fail_waiting(void);
+
 int hbbdrm_load(void) {
     if (S.client[0] || S.loading) return 0;
     S.loading = 1;
     /* reuse a leftover (crash): one client per app */
-    return call("isLoaded", "{\"appId\":\"" APP_ID "\"}", K_ISLOADED, NULL);
+    int r = call("isLoaded", "{\"appId\":\"" APP_ID "\"}", K_ISLOADED, NULL);
+    if (r != 0) fail_waiting();
+    return r;
 }
 
 /* Licence requests via the relay: LA_URL in PlayReady initiators
@@ -158,8 +162,9 @@ static void xml_text(const char *s, size_t n, char *out, size_t on) {
     out[o] = 0;
 }
 
-static char *proxy_laurl(const char *msg) {
-    const char *a = strstr(msg, "<LA_URL>"), *b = a ? strstr(a, "</LA_URL>") : NULL;
+/* the first LA_URL from *at on goes to the relay; *at = behind it. NULL = none that can */
+static char *proxy_laurl(const char *msg, size_t *at) {
+    const char *a = strstr(msg + *at, "<LA_URL>"), *b = a ? strstr(a, "</LA_URL>") : NULL;
     if (!a || !b || b == a + 8) return NULL; /* no or empty LA_URL (reset) */
     a += 8;
     char url[3000], rel[3600], esc[4800];
@@ -183,8 +188,19 @@ static char *proxy_laurl(const char *msg) {
     memcpy(m, msg, pre);
     memcpy(m + pre, esc, o);
     memcpy(m + pre + o, b, post + 1);
+    *at = pre + o;
     char lu[MT_URL];
     mt_log("[drm] LA_URL %s -> relay", mt_log_url(url, lu));
+    return m;
+}
+
+static char *proxy_laurls(const char *msg) {
+    size_t at = 0;
+    char *m = proxy_laurl(msg, &at), *next;
+    while (m && (next = proxy_laurl(m, &at))) {
+        free(m);
+        m = next;
+    }
     return m;
 }
 
@@ -195,7 +211,7 @@ void hbbdrm_send(const char *msg_type, const char *msg, const char *system_id, h
         return;
     }
     p->msg_type = strdup(msg_type ? msg_type : HBBDRM_INITIATOR);
-    p->msg = g_proxy && msg && !strcmp(p->msg_type, HBBDRM_INITIATOR) ? proxy_laurl(msg) : NULL;
+    p->msg = g_proxy && msg && !strcmp(p->msg_type, HBBDRM_INITIATOR) ? proxy_laurls(msg) : NULL;
     if (!p->msg) p->msg = strdup(msg ? msg : "");
     p->system_id = strdup(system_id ? system_id : HBBDRM_PLAYREADY);
     p->cb = cb;

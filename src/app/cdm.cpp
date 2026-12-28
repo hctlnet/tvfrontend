@@ -77,7 +77,7 @@ struct Library {
 };
 
 /* The first one that the TV has. webOS 4 does not have the wrapper yet; there it is
- * the library that LG's own browser uses (only for experiments, see cdm_supported). */
+ * the library that LG's own browser uses (see cdm_supported). */
 Library g_widevine[] = {
     {"/usr/lib/libwidevine-wrapper.so", "InitializeCdmModule_10", 11},
     {"/usr/lib/libwvcdm_shared.so", "InitializeCdmModule", 8},
@@ -404,7 +404,8 @@ struct tvf_cdm {
     std::condition_variable cv;
     std::map<uint32_t, Promise> promises;
     std::set<std::string> sessions;
-    std::vector<std::string> usable; /* usable key IDs (for clear samples without their own) */
+    /* usable key IDs with their session (for clear samples without their own) */
+    std::vector<std::pair<std::string, std::string>> usable;
     /* LG's Widevine wrapper resolves the create promise without a session ID - it
      * is only in the message before it */
     std::string last_new_sid;
@@ -524,12 +525,14 @@ public:
     }
     void Close() override {
         File *self = this;
-        c_->tasks->post(0, [self] { delete self; });
+        if (c_->tasks) c_->tasks->post(0, [self] { delete self; });
+        else delete self; /* the module is being destroyed */
     }
 
 private:
     void post(std::function<void()> f) {
         tvf_cdm *c = c_;
+        if (!c->tasks) return;
         c->tasks->post(0, [c, f] {
             std::lock_guard<std::recursive_mutex> g(c->call);
             f();
@@ -542,6 +545,7 @@ private:
 
 void Host::SetTimer(int64_t delay_ms, void *context) {
     tvf_cdm *c = c_;
+    if (!c->tasks) return; /* the module is being destroyed */
     c->tasks->post(delay_ms, [c, context] {
         std::lock_guard<std::recursive_mutex> g(c->call);
         if (c->mod) c->mod->TimerExpired(context);
@@ -605,7 +609,8 @@ void Host::OnSessionKeysChange(const char *session_id, uint32_t session_id_size,
             k[i].len = keys_info[i].key_id_size;
             k[i].status = key_status(keys_info[i].status);
             list += " " + std::to_string(k[i].status);
-            std::string id((const char *) keys_info[i].key_id, keys_info[i].key_id_size);
+            std::pair<std::string, std::string> id(
+                sid, std::string((const char *) keys_info[i].key_id, keys_info[i].key_id_size));
             auto it = std::find(c_->usable.begin(), c_->usable.end(), id);
             if (k[i].status == CDM_KEY_USABLE && it == c_->usable.end()) c_->usable.push_back(id);
             if (k[i].status != CDM_KEY_USABLE && it != c_->usable.end()) c_->usable.erase(it);
@@ -626,6 +631,8 @@ void Host::OnSessionClosed(const char *session_id, uint32_t session_id_size) {
     {
         std::lock_guard<std::mutex> g(c_->lock);
         c_->sessions.erase(sid);
+        auto &u = c_->usable;
+        u.erase(std::remove_if(u.begin(), u.end(), [&](const auto &k) { return k.first == sid; }), u.end());
     }
     mt_log("[cdm] %s: closed", sid.c_str());
     if (c_->closed || !c_->ev.closed) return;
@@ -634,6 +641,7 @@ void Host::OnSessionClosed(const char *session_id, uint32_t session_id_size) {
 
 void Host::SendPlatformChallenge(const char *, uint32_t, const char *, uint32_t) {
     tvf_cdm *c = c_;
+    if (!c->tasks) return;
     c->tasks->post(0, [c] {
         std::lock_guard<std::recursive_mutex> g(c->call);
         cdm::PlatformChallengeResponse r = {};
@@ -643,6 +651,7 @@ void Host::SendPlatformChallenge(const char *, uint32_t, const char *, uint32_t)
 
 void Host::QueryOutputProtectionStatus() {
     tvf_cdm *c = c_;
+    if (!c->tasks) return;
     c->tasks->post(0, [c] {
         std::lock_guard<std::recursive_mutex> g(c->call);
         /* the built-in panel (like inputstream.adaptive on webOS) */
@@ -659,6 +668,7 @@ void Host::RequestStorageId(uint32_t version) {
      * (2 Nov: generateRequest -> InvalidStateError) */
     tvf_cdm *c = c_;
     mt_log("[cdm] %s: storage ID v%u requested (empty)", c->ks.c_str(), (unsigned) version);
+    if (!c->tasks) return;
     c->tasks->post(0, [c, version] {
         std::lock_guard<std::recursive_mutex> g(c->call);
         if (c->mod) c->mod->OnStorageId(version, nullptr, 0);
@@ -911,7 +921,7 @@ int cdm_decrypt(tvf_cdm *c, int video, const cdm_sample *s, const uint8_t *data,
     std::string any;
     if (!s->kid || !s->kid_len) {
         std::lock_guard<std::mutex> g(c->lock);
-        if (!c->usable.empty()) any = c->usable.front();
+        if (!c->usable.empty()) any = c->usable.front().second;
     }
     in.encryption_scheme = s->scheme == 2 ? cdm::EncryptionScheme::kCbcs
                            : s->scheme == 1 ? cdm::EncryptionScheme::kCenc
