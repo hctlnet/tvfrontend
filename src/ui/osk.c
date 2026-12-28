@@ -175,6 +175,12 @@ int osk_key(osk *k, int key) {
     if (KEY_IS_DIGIT(key)) {
         char d[2] = {(char) ('0' + key - KEY_DIGIT0), 0};
         osk_type(k, d);
+        if (k->kind == OSK_NUMBER) { /* typed on the remote: OK takes the number then, it does not type the selected digit */
+            k->row = rows(k) - 1;
+            k->col = row_len(k, k->row) - 1;
+            k->x = -1;
+        }
+        osk_show(k);
         return OSK_OPEN;
     }
     int nr = rows(k), n = row_len(k, k->row);
