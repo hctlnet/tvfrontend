@@ -325,7 +325,7 @@ static int auth_param(const char *hdr, const char *key, char *out, size_t outlen
     return 0;
 }
 
-static void build_digest(const char *www, const url_parts *u, char *out, size_t outlen) {
+static void build_digest(const char *www, const char *method, const url_parts *u, char *out, size_t outlen) {
     char realm[128] = "", nonce[256] = "", opaque[256] = "", qop[64] = "", algo[32] = "";
     auth_param(www, "realm", realm, sizeof(realm));
     auth_param(www, "nonce", nonce, sizeof(nonce));
@@ -336,7 +336,7 @@ static void build_digest(const char *www, const url_parts *u, char *out, size_t 
     char a1[512], a2[4200], ha1[33], ha2[33], resp[33], tmp[1600];
     snprintf(a1, sizeof(a1), "%s:%s:%s", u->user, realm, u->pass);
     md5_hex(a1, ha1);
-    snprintf(a2, sizeof(a2), "GET:%s", u->path);
+    snprintf(a2, sizeof(a2), "%s:%s", method, u->path);
     md5_hex(a2, ha2);
 
     char cnonce[17];
@@ -669,7 +669,7 @@ int http_open_ex(const char *url, const char *user, const char *pass, long long 
         out->status = 0; /* (without an answer to the second request the 401 is not the result) */
         char auth[2048];
         if (strncasecmp(www, "Digest", 6) == 0) {
-            build_digest(www, &u, auth, sizeof(auth));
+            build_digest(www, t_method ? t_method : "GET", &u, auth, sizeof(auth));
         } else {
             char up[160], enc[256];
             snprintf(up, sizeof(up), "%s:%s", u.user, u.pass);

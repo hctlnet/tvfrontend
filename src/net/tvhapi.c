@@ -50,31 +50,19 @@ static void on_answer(void *user, int status, const char *body, size_t len) {
     free(c);
 }
 
-/* %XX for all but the unreserved characters; -1 = no room */
-static int put_escaped(char *out, size_t n, size_t *o, const char *s) {
-    static const char hex[] = "0123456789ABCDEF";
-    for (; *s; s++) {
-        unsigned char ch = (unsigned char) *s;
-        int plain = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || strchr("-_.~", ch);
-        if (*o + 4 > n) return -1;
-        if (plain) out[(*o)++] = (char) ch;
-        else {
-            out[(*o)++] = '%';
-            out[(*o)++] = hex[ch >> 4];
-            out[(*o)++] = hex[ch & 15];
-        }
-    }
-    out[*o] = 0;
-    return 0;
+static call *call_new(const char *path, tvhapi_cb cb, void *user) {
+    call *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->cb = cb;
+    c->user = user;
+    snprintf(c->path, sizeof(c->path), "%s", path);
+    return c;
 }
 
 void tvhapi_call(const char *path, tvhapi_cb cb, void *user, ...) {
     char url[FETCH_URL_MAX];
-    call *c = calloc(1, sizeof(*c));
+    call *c = call_new(path, cb, user);
     if (!c) return;
-    c->cb = cb;
-    c->user = user;
-    snprintf(c->path, sizeof(c->path), "%s", path);
     int l = snprintf(url, sizeof(url), "%s%s%s", g_base, path[0] == '/' ? "" : "/api/", path);
     int bad = l < 0 || (size_t) l >= sizeof(url);
     size_t o = bad ? 0 : (size_t) l;
@@ -88,13 +76,24 @@ void tvhapi_call(const char *path, tvhapi_cb cb, void *user, ...) {
         if (o + 2 > sizeof(url)) bad = 1;
         else url[o++] = sep;
         sep = '&';
-        if (!bad) bad = put_escaped(url, sizeof(url), &o, name) != 0;
+        if (!bad) bad = fetch_escape(url, sizeof(url), &o, name) != 0;
         if (!bad && o + 2 > sizeof(url)) bad = 1;
         if (!bad) url[o++] = '=';
-        if (!bad) bad = put_escaped(url, sizeof(url), &o, val) != 0;
+        if (!bad) bad = fetch_escape(url, sizeof(url), &o, val) != 0;
     }
     va_end(ap);
     if (bad) mt_log("[tvhapi] %s: the address is too long", path);
     /* (no address: answered as any call that does not get through, from fetch_poll) */
     fetch_get(bad || !g_base[0] ? "" : url, on_answer, c);
+}
+
+void tvhapi_post(const char *path, tvhapi_cb cb, void *user, ...) {
+    char url[FETCH_URL_MAX];
+    call *c = call_new(path, cb, user);
+    if (!c) return;
+    snprintf(url, sizeof(url), "%s/api/%s", g_base, path);
+    va_list ap;
+    va_start(ap, user);
+    fetch_postv(g_base[0] ? url : "", on_answer, c, ap);
+    va_end(ap);
 }
