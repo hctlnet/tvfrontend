@@ -302,7 +302,7 @@ void hbbmedia_stop(int id) {
 
 void hbbmedia_stop_all(void) {
     S.drm_wait_id = 0;
-    if (S.media_id[0] || S.sub) end_session(1);
+    end_session(1); /* also a load that has not been answered yet */
     S.id = 0;
     S.live_at = 0;
     if (S.live_off) {
@@ -423,22 +423,30 @@ static char *acb_video_json(const cJSON *vi, int *w, int *h) {
     return s;
 }
 
+/* to the position that play() has asked for, once the pipeline can do it */
+static void seek_to_start(void) {
+    double t = S.start;
+    S.start = 0;
+    if (t > 0) hbbmedia_seek(S.id, t);
+}
+
 static void on_event(const cJSON *j) {
     const cJSON *e;
     if ((e = cJSON_GetObjectItemCaseSensitive(j, "loadCompleted"))) {
         mt_log("[media] loadCompleted");
         smp_acb_loaded(S.acb);
-        if (S.start > 0) hbbmedia_seek(S.id, S.start);
+        seek_to_start();
     } else if ((e = cJSON_GetObjectItemCaseSensitive(j, "playing"))) {
         S.playing = 1;
         mt_log("[media] playing");
         smp_acb_loaded(S.acb); /* loadCompleted may have come before the subscription */
         smp_acb_playing(S.acb, true);
+        seek_to_start();
         act.update(S.id, "playing", -1, S.dur, 0);
     } else if ((e = cJSON_GetObjectItemCaseSensitive(j, "paused"))) {
         mt_log("[media] paused");
         if (!S.paused_req && S.self_resumes < 3) {
-            /* nobody asked for it, the page wants playback: seen with ORF's short
+            /* nobody asked for it, the page wants playback: seen with a short
              * DASH bumper on webOS 4 ("paused" 0.1 ms after "playing", neither
              * the page nor TVF had called pause). Without play the clip never
              * ends, and the page waits for its end before it plays the content. */
