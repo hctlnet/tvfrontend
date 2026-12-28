@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -195,8 +196,7 @@ static void refuse(int fd, const char *target) {
 }
 
 /* copy both directions until one side closes */
-static void pump(int a, int b, const char *pre, size_t prelen) {
-    if (prelen && send_all(b, pre, prelen) != 0) return;
+static void pump(int a, int b) {
     char buf[32768];
     struct pollfd p[2] = {{a, POLLIN, 0}, {b, POLLIN, 0}};
     for (;;) {
@@ -244,12 +244,135 @@ static void do_connect(int fd, const char *target) {
     }
     static const char ok[] = "HTTP/1.1 200 Connection established\r\n\r\n";
     if (leads_back(up)) refuse(fd, target);
-    else if (send_all(fd, ok, sizeof(ok) - 1) == 0) pump(fd, up, NULL, 0);
+    else if (send_all(fd, ok, sizeof(ok) - 1) == 0) pump(fd, up);
     close(up);
 }
 
+/* The answer of a server on its way to the browser. The server may leave its connection
+ * open, so the end has to be found in the answer itself (RFC 9112, 6.3). */
+typedef struct {
+    int fd;           /* the browser */
+    int head_only;    /* the request was HEAD */
+    char *head;       /* the header so far, NULL when it is through */
+    size_t len;
+    enum { UNTIL_CLOSE, LENGTH, CHUNK_SIZE, CHUNK_DATA, CHUNK_END, TRAILER } body;
+    long long left;   /* bytes of the body or of the chunk */
+    int extension;    /* CHUNK_SIZE: behind the number; TRAILER: the line is not empty */
+} answer;
+
+/* Sends the header on. The browser gets `Connection: close`, because its next request may
+ * be for another server. Returns 1 if the answer has no body, -1 on failure. */
+static int answer_head(answer *r, size_t headlen) {
+    char v[64];
+    int status = 0;
+    r->head[headlen - 2] = 0; /* without the blank line */
+    sscanf(r->head, "HTTP/%*s %d", &status);
+    r->body = UNTIL_CLOSE;
+    if (status != 101) {
+        header(r->head, "Content-Length", v, sizeof(v));
+        if (v[0] >= '0' && v[0] <= '9') r->body = LENGTH, r->left = atoll(v);
+        header(r->head, "Transfer-Encoding", v, sizeof(v));
+        if (v[0]) r->body = strcasestr(v, "chunked") ? CHUNK_SIZE : UNTIL_CLOSE;
+        if (r->body == CHUNK_SIZE) r->left = 0;
+    }
+    char *o = r->head;
+    for (char *l = r->head, *e; (e = strstr(l, "\r\n")); l = e + 2) {
+        if (status >= 200 && (!strncasecmp(l, "Connection:", 11) || !strncasecmp(l, "Keep-Alive:", 11) ||
+                              !strncasecmp(l, "Proxy-Connection:", 17)))
+            continue;
+        memmove(o, l, (size_t) (e - l) + 2);
+        o += (e - l) + 2;
+    }
+    o += sprintf(o, status >= 200 ? "Connection: close\r\n\r\n" : "\r\n");
+    if (send_all(r->fd, r->head, (size_t) (o - r->head)) != 0) return -1;
+    if (status >= 100 && status < 200 && status != 101) return 0; /* another header follows */
+    free(r->head);
+    r->head = NULL;
+    return r->head_only || status == 204 || status == 304 || (r->body == LENGTH && r->left == 0);
+}
+
+/* The next bytes of the body. Returns 1 at its end, -1 on failure */
+static int answer_body(answer *r, const char *p, size_t n) {
+    if (n && send_all(r->fd, p, n) != 0) return -1;
+    for (size_t i = 0; i < n && r->body != UNTIL_CLOSE;) {
+        char c = p[i];
+        if (r->body == LENGTH || r->body == CHUNK_DATA) {
+            size_t k = (long long) (n - i) < r->left ? n - i : (size_t) r->left;
+            i += k;
+            r->left -= (long long) k;
+            if (r->left) return 0;
+            if (r->body == LENGTH) return 1;
+            r->body = CHUNK_END;
+            continue;
+        }
+        i++;
+        if (r->body == CHUNK_END) {
+            if (c == '\n') r->body = CHUNK_SIZE, r->extension = 0;
+        } else if (r->body == TRAILER) {
+            if (c == '\n' && !r->extension) return 1;
+            if (c != '\r') r->extension = c != '\n';
+        } else if (c == '\n') {
+            r->body = r->left ? CHUNK_DATA : TRAILER;
+            r->extension = 0;
+        } else if (!r->extension) {
+            int d = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+            if (d < 0) r->extension = 1;
+            else if (r->left > 1ll << 50) r->body = UNTIL_CLOSE; /* not a size */
+            else r->left = r->left * 16 + d;
+        }
+    }
+    return 0;
+}
+
+static int answer_data(answer *r, const char *p, size_t n) {
+    while (r->head) {
+        size_t k = n < HEAD_MAX - r->len ? n : HEAD_MAX - r->len, had = r->len;
+        memcpy(r->head + r->len, p, k);
+        r->len += k;
+        const char *e = memmem(r->head, r->len, "\r\n\r\n", 4);
+        if (!e) {
+            if (r->len < HEAD_MAX) return 0;
+            /* too long to look at: as it is, until the server closes */
+            int ok = send_all(r->fd, r->head, r->len) == 0;
+            free(r->head);
+            r->head = NULL;
+            r->body = UNTIL_CLOSE;
+            return ok ? answer_body(r, p + k, n - k) : -1;
+        }
+        size_t headlen = (size_t) (e - r->head) + 4;
+        p += headlen - had;
+        n -= headlen - had;
+        int end = answer_head(r, headlen);
+        if (end) return end;
+        r->len = 0;
+    }
+    return answer_body(r, p, n);
+}
+
+/* the rest of the request to the server, its answer to the browser */
+static void forward(int fd, int up, int head_only) {
+    answer r = {.fd = fd, .head_only = head_only, .head = malloc(HEAD_MAX + 64)}; /* + Connection: close */
+    if (!r.head) return;
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)); /* the header goes ahead of the body */
+    char buf[32768];
+    struct pollfd p[2] = {{fd, POLLIN, 0}, {up, POLLIN, 0}};
+    while (poll(p, 2, 120000) > 0) {
+        if (p[1].revents) {
+            ssize_t n = recv(up, buf, sizeof(buf), 0);
+            if (n <= 0 || answer_data(&r, buf, (size_t) n) != 0) break;
+        }
+        if (p[0].revents) {
+            ssize_t n = recv(fd, buf, sizeof(buf), 0);
+            if (n <= 0 || send_all(up, buf, (size_t) n) != 0) break;
+        }
+    }
+    free(r.head);
+}
+
 /* "GET http://host[:port]/path HTTP/1.1": on to the proxy (full URL)
- * or direct (path); header without proxy lines, connection closed afterwards */
+ * or direct (path); header without proxy lines. The server is asked to keep the connection
+ * open, as a browser does: there are servers that cut their files short if they are to close it. */
 static void do_forward(int fd, const char *method, const char *target, const char *ver, char *head, size_t headlen,
                        const char *extra, size_t extralen) {
     char host[256], port[16] = "80";
@@ -292,8 +415,9 @@ static void do_forward(int fd, const char *method, const char *target, const cha
         }
         l = e;
     }
-    o += snprintf(nh + o, 64, "Connection: close\r\n\r\n");
-    if (send_all(up, nh, (size_t) o) == 0) pump(fd, up, extra, extralen);
+    o += snprintf(nh + o, 64, "Connection: keep-alive\r\n\r\n");
+    if (send_all(up, nh, (size_t) o) == 0 && send_all(up, extra, extralen) == 0)
+        forward(fd, up, !strcasecmp(method, "HEAD"));
     free(nh);
     close(up);
 }

@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failed, checks;
@@ -83,6 +85,53 @@ int http_upstream(const char *host, const char *port, int tunnel, int *via) {
 /* ---------------- One request ---------------- */
 
 static char reply[200000];
+
+/* Answers that end without the connection being closed. `|`: a new packet */
+static const struct {
+    const char *path, *send, *arrives;
+} open_ends[] = {
+    {"/length", "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 10\r\n\r\n01234|56789",
+     "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789"},
+    {"/split", "HTTP/1.1 200 OK\r\nContent-Le|ngth: 3\r\n\r|\nabc",
+     "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"},
+    {"/empty", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+     "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"},
+    {"/chunks", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0A;x=1\r\n01234\r\n0\r\n|\r|\n0\r\n\r\n",
+     "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n0A;x=1\r\n01234\r\n0\r\n\r\n0\r\n\r\n"},
+    {"/trailer", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n|1|\r|\na\r|\n0\r\nX: y\r|\n\r\n",
+     "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\nConnection: close\r\n\r\n1\r\na\r\n0\r\nX: y\r\n\r\n"},
+    {"/unchanged", "HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n",
+     "HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"},
+    {"/continue", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx",
+     "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"},
+};
+#define OPEN_ENDS (sizeof(open_ends) / sizeof(open_ends[0]))
+
+/* 1 = this path is one of them, the connection has been left to the relay to close */
+static int answer_open(int fd, const char *req) {
+    for (size_t i = 0; i < OPEN_ENDS; i++) {
+        const char *path = strchr(req, ' '), *p = open_ends[i].send;
+        size_t n = strlen(open_ends[i].path);
+        if (!path || strncmp(path + 1, open_ends[i].path, n) || path[1 + n] != ' ') continue;
+        if (!strncmp(req, "HEAD ", 5)) {
+            const char *e = strstr(p, "\r\n\r\n");
+            dprintf(fd, "%.*s", (int) (e - p) + 4, p);
+            p = "";
+        }
+        while (*p) {
+            size_t k = strcspn(p, "|");
+            if (send(fd, p, k, MSG_NOSIGNAL) < 0) break;
+            p += k + (p[k] == '|');
+            usleep(5000);
+        }
+        struct timeval tv = {2, 0};
+        char c;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        if (recv(fd, &c, 1, 0) < 0) (void) !write(1, "the relay waits for the server to close\n", 40);
+        return 1;
+    }
+    return 0;
+}
 
 static int ask(const char *req, int bytes_ahead) {
     int fd = tcp(relay_port());
@@ -173,7 +222,13 @@ int main(void) {
                 b[n] = 0;
                 if (strstr(b, "\r\n\r\n")) break;
             }
-            dprintf(fd, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ngot %s", b);
+            const char *body_at = strstr(b, "\r\n\r\n"), *len = strstr(b, "Content-Length: ");
+            while (body_at && len && n < sizeof(b) - 1 && b + n < body_at + 4 + atoi(len + 16) &&
+                   (r = recv(fd, b + n, sizeof(b) - 1 - n, 0)) > 0) {
+                n += (size_t) r;
+                b[n] = 0;
+            }
+            if (!answer_open(fd, b)) dprintf(fd, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ngot %s", b);
             close(fd);
         }
     }
@@ -228,6 +283,22 @@ int main(void) {
                                   strstr(reply, "Origin: http://page.example"));
     snprintf(t, sizeof(t), "http://site.example/%s", big);
     check("page: long address", get("GET", t) == 200 && strstr(reply, big));
+
+    check("page: the server may keep the connection", strstr(reply, "Connection: keep-alive\r\n") != NULL);
+    for (size_t i = 0; i < OPEN_ENDS; i++) {
+        struct timespec from, to;
+        snprintf(t, sizeof(t), "http://site.example%s", open_ends[i].path);
+        clock_gettime(CLOCK_MONOTONIC, &from);
+        get("GET", t);
+        clock_gettime(CLOCK_MONOTONIC, &to);
+        check(open_ends[i].path, !strcmp(reply, open_ends[i].arrives));
+        check("... at once", (to.tv_sec - from.tv_sec) * 1000 + (to.tv_nsec - from.tv_nsec) / 1000000 < 1000);
+    }
+    check("HEAD", get("HEAD", "http://site.example/length") == 200 && !strstr(reply, "01234") &&
+                      strstr(reply, "Content-Length: 10\r\nConnection: close\r\n\r\n"));
+    check("page: request with a body in two parts",
+          ask("POST http://site.example/p HTTP/1.1\r\nContent-Length: 6\r\n\r\nabcdef", 71) == 200 &&
+              strstr(reply, "\r\n\r\nabcdef"));
 
     /* somebody else on this computer: a path without the right key */
     check("path of nobody", get("GET", "/some/path") == 404 && !asked[0]);
