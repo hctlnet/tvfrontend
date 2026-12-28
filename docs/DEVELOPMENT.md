@@ -588,7 +588,9 @@ HbbTV in its own renderer needs no HbbTV gateway: TVF injects the OIPF replaceme
 (`res/hbbtv/polyfill.js`) itself, and TVF's local proxy
 serves dash.js for its A/V objects (`res/hbbtv/dash.all.min.js`, BSD,
 `LICENSE-dashjs.txt`) at `http://127.0.0.1:8199/f/hbbtv-dash.js`. As before, WebKit
-blocks http scripts on https pages (mixed content).
+blocks http scripts on https pages (mixed content). The first and the last line of that file are ours:
+they wrap dash.js in a function and keep it as `window.__tvfDash`, so that it neither replaces nor
+picks up a `dashjs`, `define` or `module` of the page. A new version of dash.js needs both lines again.
 
 `polyfill.js` keeps dash.js further behind the live point if a live manifest lists its
 segments one by one and is renewed less often than the delay it suggests. Otherwise the

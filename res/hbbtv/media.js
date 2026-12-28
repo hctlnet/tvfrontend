@@ -805,6 +805,7 @@
   MP.errors = {};
   var shim = { MediaPlayer: MP, Debug: { LOG_LEVEL_NONE: 0 }, supportsMediaSource: function () { return true; } };
   M.dashShim = MP; /* selective mode: drm.js uses it for A/V objects with PlayReady */
+  if (!SEL) window.__tvfDash = shim; /* polyfill.js: for A/V objects */
   if (!SEL) try {
     Object.defineProperty(window, 'dashjs', { configurable: false, get: function () { return shim; },
                                               set: function () { /* real dash.js without MSE: discarded */ } });

@@ -641,22 +641,18 @@
     return a.video;
   }
 
+  // Our dash.js sets window.__tvfDash and leaves the globals of the page alone (dash.all.min.js, first line).
+  // The page may have another version, too
   var dashWait = null;
   function withDash(cb) {
-    if (window.dashjs && window.dashjs.MediaPlayer) { cb(true); return; }
+    if (window.__tvfDash) { cb(true); return; }
     if (dashWait) { dashWait.push(cb); return; }
     dashWait = [cb];
-    // dash.js is UMD: if the page uses AMD/CommonJS, there is no window.dashjs
-    var saved = { define: window.define, exports: window.exports, module: window.module };
-    window.define = window.exports = window.module = undefined;
     var s = document.createElement('script');
     function done(ok) {
-      window.define = saved.define;
-      window.exports = saved.exports;
-      window.module = saved.module;
       var w = dashWait;
       dashWait = null;
-      for (var i = 0; i < w.length; i++) w[i](ok && !!window.dashjs);
+      for (var i = 0; i < w.length; i++) w[i](ok && !!(window.__tvfDash && window.__tvfDash.MediaPlayer));
     }
     s.onload = function () { done(true); };
     s.onerror = function () { done(false); };
@@ -795,8 +791,8 @@
         if (id !== a.loadId) return;       // stopped in the meantime
         if (!ok) { fail(el, 2); return; }
         try {
-          var events = window.dashjs.MediaPlayer.events;
-          a.dash = window.dashjs.MediaPlayer().create();
+          var events = window.__tvfDash.MediaPlayer.events;
+          a.dash = window.__tvfDash.MediaPlayer().create();
           a.dash.on(events.ERROR, function (e) {
             if (id !== a.loadId) return;
             var error = e.error || {}, code = error.code;
