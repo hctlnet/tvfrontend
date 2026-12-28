@@ -12,19 +12,27 @@
  * RadioText not shown / shown under it),
  * "skip:<ms>" moves the clock ahead (the radio card moves
  * every minute), "svc:<file>" opens the service list with the data of mksvc.py
- * (keys then go to it). */
+ * (keys then go to it). "server" opens the page for reception and scan with the tvheadend of $UITEST_TVH
+ * (host:port[:user:password]; faketvh.py is one with made-up data) and the positioner of $UITEST_DISH, "dish" shows
+ * the small dish over the picture while the positioner turns it. "wheel:1"/"wheel:-1" turns the wheel of the remote,
+ * "pause:1"/"pause:0" is TVF going to the background and coming back, "live:1"/"live:0" says whether the live picture of
+ * this TV takes a tuner (the page then stops it before it takes one itself). */
 #include "i18n.h"
 #include "choice.h"
+#include "dish.h"
 #include "epg.h"
+#include "fetch.h"
 #include "info.h"
 #include "recdlg.h"
 #include "recbrowser.h"
+#include "server.h"
 #include "settings.h"
 #include "svclist.h"
 #include "keys.h"
 #include "log.h"
 #include "osd.h"
 #include "skin.h"
+#include "tvhapi.h"
 #include "radio.h"
 #include "saver.h"
 #include "ui.h"
@@ -111,6 +119,7 @@ static void pump(int ms) {
     uint32_t end = tick() + (uint32_t) ms;
     while ((int32_t) (end - tick()) > 0) {
         ui_poll();
+        fetch_poll();
         radio_tick();
         lv_timer_handler();
         if (sim) sim_ms += 5;
@@ -191,6 +200,15 @@ static void guide(int on, int grid) {
     epg_view(grid);
 }
 
+/* the live picture of this TV ("live:1": it takes a tuner) */
+static int live;
+static int live_on(void) { return live == 1; }
+static void live_hold(int hold) {
+    if (hold ? live != 1 : live != 2) return;
+    live = hold ? 2 : 1;
+    printf("live picture %s\n", hold ? "stopped" : "again");
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
     prefix = argv[3];
@@ -217,8 +235,18 @@ int main(int argc, char **argv) {
     svclist_init(&sla);
     choice_init();
     info_init();
-    settings_actions sta = {restart, current, find, guide, keyboard};
+    settings_actions sta = {restart, current, find, guide, keyboard, server_open};
     settings_init(&sta);
+    {
+        char t[256], *part[4] = {NULL, NULL, NULL, NULL}, *sv = NULL;
+        snprintf(t, sizeof(t), "%s", getenv("UITEST_TVH") ? getenv("UITEST_TVH") : "");
+        char *p = strtok_r(t, ":", &sv);
+        for (int i = 0; i < 4 && p; i++, p = strtok_r(NULL, ":", &sv)) part[i] = p;
+        tvhapi_init(part[0], part[1], part[2], part[3]);
+        dish_init(getenv("UITEST_DISH"));
+        static const server_actions sva = {svc_play, svc_add, settings_return, live_on, live_hold};
+        server_init(&sva);
+    }
     saver_init();
 
     FILE *f = fopen(argv[2], "rb");
@@ -236,6 +264,8 @@ int main(int argc, char **argv) {
         const char *s = argv[i];
         if (!strcmp(s, "oklong")) { /* OK held in the guide: the regions of the channel, or record */
             printf("oklong -> %d\n", epg_ok_long());
+        } else if (!strncmp(s, "live:", 5)) { /* the live picture takes a tuner (1) or not */
+            live = atoi(s + 5);
         } else if (!strcmp(s, "open")) {
             g_grid = msg;
             epg_open(cur);
@@ -265,6 +295,10 @@ int main(int argc, char **argv) {
             cJSON_AddItemToObject(m, "broadcasts", cJSON_Duplicate(cJSON_GetObjectItem(ch, "broadcasts"), 1));
             recdlg_open((int) cJSON_GetObjectItem(ch, "id")->valuedouble, NULL, 0);
             recdlg_on_schedule(m);
+        } else if (!strcmp(s, "server")) {
+            server_open();
+        } else if (!strcmp(s, "dish")) {
+            dish_overlay(DISH_LIVE, 1);
         } else if (!strcmp(s, "settings")) {
             settings_open();
         } else if (!strncmp(s, "info", 4)) { /* "info"; "infolong": texts of some length (image and logo from $UITEST_IMAGE, $UITEST_LOGO) */
@@ -469,12 +503,18 @@ int main(int argc, char **argv) {
             int x = 0, y = 0;
             sscanf(s + 3, "%d:%d", &x, &y);
             int ev = s[1] == 'm' ? PTR_MOVE : s[1] == 'd' ? PTR_DOWN : PTR_UP;
-            if (settings_visible()) settings_pointer(ev, x, y);
+            if (server_visible()) server_pointer(ev, x, y);
+            else if (settings_visible()) settings_pointer(ev, x, y);
             else if (choice_visible()) choice_pointer(ev, x, y);
             else if (recdlg_visible()) recdlg_pointer(ev, x, y);
             else if (recbrowser_visible()) recbrowser_pointer(ev, x, y);
             else epg_pointer(ev, x, y);
             printf("pointer %s\n", s);
+        } else if (!strncmp(s, "pause:", 6)) { /* pause:1 (TVF goes to the background), pause:0 */
+            server_pause(atoi(s + 6));
+        } else if (!strncmp(s, "wheel:", 6)) { /* wheel:1 (up), wheel:-1 (down) */
+            if (server_visible()) server_wheel(atoi(s + 6));
+            else if (settings_visible()) settings_wheel(atoi(s + 6));
         } else if (!strncmp(s, "svc:", 4)) {
             FILE *sf = fopen(s + 4, "rb");
             if (sf) {
@@ -504,7 +544,7 @@ int main(int argc, char **argv) {
         } else {
             uint32_t t0 = tick();
             int k = keyval(s);
-            if (!(settings_visible() && settings_key(k)) && !(choice_visible() && choice_key(k)) && !(recdlg_visible() && recdlg_key(k)) &&
+            if (!(server_visible() && server_key(k)) && !(settings_visible() && settings_key(k)) && !(choice_visible() && choice_key(k)) && !(recdlg_visible() && recdlg_key(k)) &&
                 !(recbrowser_visible() && recbrowser_key(k)) && !(svclist_visible() && svclist_key(k)))
                 epg_key(k);
             lv_refr_now(NULL);

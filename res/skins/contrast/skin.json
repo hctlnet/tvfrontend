@@ -81,6 +81,7 @@
 
     "dl_box": {"bg": "panel", "border": 4, "border_side": "left", "border_color": "accent", "pad_top": 72, "pad_bottom": 40, "min_height": 1080, "max_height": 1080},
     "dl_title": {"font": "36 bold", "color": "text", "letter_space": 1, "pad_left": 44, "pad_right": 30, "pad_bottom": 28},
+    "dl_text": {"font": "24 semi", "color": "text", "pad_left": 44, "pad_right": 30, "pad_bottom": 24, "line_space": 6},
     "dl_opt": {"bg": "accent", "bg_opa": 0, "pad_left": 44, "pad_right": 44, "focused": {"bg_opa": 255}},
     "dl_label": {"font": "28 semi", "color": "text"},
     "dl_check": {"font": "22 symbols", "color": "accent"},

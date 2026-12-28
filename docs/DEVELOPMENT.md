@@ -297,6 +297,8 @@ kept), closing the page or Cancel discards.
 | TVheadend server address, HTTP/HTSP port | – (build option `TVF_DEFAULT_TVH_HOST`), 9981, 9982 | without an address TVF searches at the start: exactly one server is taken (restart), else the page opens |
 | User, password | – | tvh login for HTSP and streams (password masked); a refused login (tvh `noaccess`, not the connection limit) opens the page here once per start |
 | Internet access (HbbTV) | Rules per channel | `egress.json`; or direct, or one fixed proxy – for the channels without a proxy tag from tvh |
+| Tuners, networks and scan | – | OK opens the page for reception and scan (see "Reception and scan") |
+| Address of the dish positioner | – | `host[:port]` of a positioner with a web API; without it the page has no dish and TVF asks nobody |
 | Videos (HbbTV) | Automatic | the browser add-on plays them itself, or LG's own player does; automatic: the add-on, if it can also play the protected ones on this TV (see "Testing without a remote") |
 
 The proxies and the channel → proxy rules (`egress.json`, empty by default, own
@@ -359,6 +361,83 @@ gives up on the descrambler it restarts the service every few seconds: each new 
 the same channel keeps the reception values, and if the HbbTV start (after 5 s on the
 channel) found no AIT yet, it runs once more as soon as the AIT arrives.
 If TVF cannot reach the server, the message says to hold red for the settings.
+
+## Reception and scan
+
+Settings, "Reception", opens a page (`src/ui/server.c`) for what otherwise needs
+tvheadend's web interface. It works over tvheadend's HTTP API with the login of TVF, and
+these calls need **admin rights**; without them the page says so. It shows only the areas
+the server has the calls for:
+
+| Area | tvheadend | What it does |
+|---|---|---|
+| Tuners | any | what each tuner receives and for whom, C/N, level, data rate, errors; OK shows one large, with the last 60 seconds of a tuner that is held for it (Satfinder) or the last 5 minutes otherwise |
+| Networks and scan | any | networks, their transponders and services; scan of a network, a transponder or all failed ones, with the progress; OK on a service plays it, green makes a channel of it |
+| Blind scan | our tvheadend fork | the spectrum of the last blind scan with the carriers and the transponders of the network, a new blind scan, tuning of carriers that are not in the network, and a live view for aligning a dish |
+| LNB alignment | our tvheadend fork | the frequency error of an LNB, measured with one reference transponder in each band |
+| Dish | any | where the dish points and turns to; needs the address of the positioner |
+
+Nothing that takes a tuner or can turn the dish starts without a question, and the question
+says who is receiving something from the server at the moment. Until its window is there,
+the page swallows the keys, so that the answer belongs to the row it was asked for.
+
+The live picture of TVF itself is a viewer like any other: it can hold the very tuner or the
+position of the switch that a scan or a live view needs, which then waits or is refused. So
+TVF stops its picture before anything starts that takes a tuner (the question says so), begins
+0.6 s later, when tvheadend has let go of the tuner, and shows the channel again when the page
+is closed (`live_on` and `live_hold` of `server_actions`, `rx_live_off` in `main.c`). It goes on
+where no tuner is involved: a scan of an IPTV network, a live picture from the internet. Another
+TV is never stopped.
+
+While tvheadend works, the page shows it large, with something that moves: "Scan runs" with
+the number of transponders done, or the part of the blind scan, with a light that goes through
+the polarisation being swept. Transponders can also wait for a scan for a long time, when no
+tuner reaches their satellite; that is only a number at the top. The difference is
+tvheadend's subscription `scan` (networks) and `scan_state` 3 (transponders). A scan started on
+the page that gets no tuner says that it waits for one.
+
+Keys of the page: up/down select, OK or right goes in, Back or left goes out, channel +/-
+turn a page. The colour keys are shown at the bottom: on the tuners red resets the error
+counters; on the transponders red holds a tuner on the selected one (Satfinder), green
+scans, yellow filters, blue shows the place in the spectrum; blue on a network opens its
+spectrum. In the spectrum left/right select a carrier, up/down the polarisation, channel
++/- zoom, blue shows everything, green goes to the next carrier that is not in the network,
+OK lists what can be done with it, red starts or stops a blind scan and yellow opens the
+live view. In the live view left/right move, up/down change the width, channel +/- go to
+the next transponder, yellow changes the polarisation, green switches the C/N on or off and
+red forgets the best values.
+
+- `src/net/tvhapi.c`: the API calls (JSON, answers on the main thread). An error is one of
+  `noaccess`, `unknown` (the server does not have the call), `refused`, `offline`.
+- `src/net/muxhold.c`: holds a tuner on a transponder by reading `/stream/mux/<uuid>` until
+  the view is closed. tvheadend answers only with the first data, which may take as long as
+  the dish turns: the wait is a minute, not the 8 s of other requests.
+- In the background TVF asks for nothing here, and lets go of the tuners of the Satfinder and
+  the live view (`server_pause`). A scan or a blind scan goes on, that is tvheadend's work.
+- A tvheadend without `mpegts/mux/scan` gets the scan of transponders as its own web
+  interface does it: `idnode/save` with `scan_state` 1.
+- `src/ui/spectrum.c`: spectrum and live view. The live sweeps come over `/comet/poll`; the
+  server ends the live view 15 s after the last request for it. The C/N comes from a
+  second tuner; while none is free, the page asks for one again every 5 s, because tvheadend
+  keeps the transponders of its last viewer tuned for half a minute.
+- `src/ui/dish.c`: the positioner, read only (`GET /api/status`, `GET /api/satellites`). While
+  the dish turns, a small picture of it lies above the live picture that waits for it, and
+  above a scan.
+
+The transponder list shows the C/N of the last scan, with our tvheadend fork for each way (fixed
+dish / motor); a value in brackets was measured without a FEC lock. "Nothing found" and "no
+lock" are what the receiver reported, not that there is no carrier.
+
+On a PC `tools/uitest/faketvh.py` stands in for the server and the positioner (made-up
+networks, scans, a blind scan, a dish that turns), so nothing has to be received or turned:
+
+    python3 -I faketvh.py &
+    UITEST_TVH=127.0.0.1:19981 UITEST_DISH=127.0.0.1:19981 \
+        ./build/uitest ../../res grid.json shots/a server wait:900 shot DOWN RIGHT OK wait:900 shot
+
+Its header lists the variants: a plain tvheadend, a user without rights, a login, nobody
+receiving, a second tuner that is busy at first, transponders that no tuner can scan. The step `live:1` of uitest makes the live
+picture one that takes a tuner.
 
 ## Kore (Kodi remote)
 
@@ -586,9 +665,9 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 |---|---|
 | `src/app` | `main.c` (event loop, keys, pointer, wheel, foreground/background, settings defaults), `tvsrc.c` (channels, EPG, live via HTSP), `tvrec.c` (recordings/timers/positions via HTSP), `recplay.c` (recording playback), `recindex.c` (time→byte from PCR samples), `tshift.c` (timeshift), `sidedata.c` (teletext/subtitle/AIT memory of the HTSP subscription), `pmtinfo.c` (teletext subtitle pages from the PMT), `tvhstat.c` (reception info from the live subscription), `kodi.c` (Kodi JSON-RPC for Kore and Home Assistant, with `src/net/mdns.c`), `luna.c` (system services via libhelpers), `keys_sdl.c`, `debugctl.c` (test commands); HbbTV: `webr.c` (WebKit renderer process), `hbbweb.c` (HbbTV session, keys), `hbbtv.c` (entry rewrites, `res/hbbtv/entry.json`), `egress.c` (proxy rules), `hbbmedia.c` (media via media.js), `hbbdrm.c` (OIPF DRM agent), `webmedia.c` (media server for WebKit's own playback), `webdrm.c`/`cdm.cpp` (EME: CDM host for the TV's DRM modules), `cdmtest.c`, `drmdebug.c` (build option) |
 | `src/player` | TS demuxer, Starfish binding (`smp_api.cpp`, ACB on webOS 4), HTSP and HTTP feeders, HLS, MP2→PCM |
-| `src/net` | HTSP (`htsp.c`: one connection, subscription routing; `htsmsg.c`), HTTP client (Digest, chunked, Range, TLS, proxy), `fetch.c` (asynchronous GETs), `relay.c` (local proxy for WebKit), `mdns.c`, MD5, SHA-1 |
+| `src/net` | HTSP (`htsp.c`: one connection, subscription routing; `htsmsg.c`), HTTP client (Digest, chunked, Range, TLS, proxy), `fetch.c` (asynchronous GETs), `tvhapi.c` (tvheadend's HTTP API), `muxhold.c` (holds a tuner on a transponder), `relay.c` (local proxy for WebKit), `mdns.c`, MD5, SHA-1 |
 | `src/core` | Log, `prefs.c` (settings file), `i18n.c` (UI translations), `ttxdec.c`/`dvbsubdec.c` (teletext and DVB subtitle decoders) |
-| `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `osk.c` (on-screen keyboard), `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
+| `src/ui` | `ui.c` (fonts, images, building blocks), `ui_sdl.c` (display), `osd.c`, `info.c`, `epg.c`, `choice.c`, `recdlg.c`, `recbrowser.c`, `settings.c`, `osk.c` (on-screen keyboard), `server.c`/`spectrum.c`/`dish.c` (reception and scan), `ttx.c`, `subs.c`, `imgtrim.c`, `keys.c`, `lv_conf.h` |
 | `third_party` | LVGL (submodule), cJSON, minimp3, stb, Chromium CDM headers |
 | `res/fonts` | Lato (OFL), Bedstead (CC0, teletext) |
 | `res/skins` | the skins: look and layout of the screens as JSON, with their fonts (`src/ui/skin.c`, [SKINS.md](SKINS.md)) |

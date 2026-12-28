@@ -19,6 +19,9 @@ void choice_open(const char *title, const char *const *labels, int n, int checke
 /* like choice_open, check mark on all rows with checked[i] != 0 (NULL = none) */
 void choice_open_multi(const char *title, const char *const *labels, int n, const int *checked, int sel, choice_cb cb,
                        void *user);
+/* with a text of several lines between the title and the options (what the question is about) */
+void choice_open_text(const char *title, const char *text, const char *const *labels, int n, int sel, choice_cb cb,
+                      void *user);
 void choice_close(void);
 int choice_visible(void);
 

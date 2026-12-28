@@ -23,7 +23,7 @@
  * above them. */
 #define MAX_ITEMS 48
 
-typedef enum { T_HEADER, T_CHOICE, T_TEXT, T_NUMBER, T_PASSWORD, T_FIND, T_SAVE, T_CANCEL } item_type;
+typedef enum { T_HEADER, T_CHOICE, T_TEXT, T_NUMBER, T_PASSWORD, T_FIND, T_OPEN, T_SAVE, T_CANCEL } item_type;
 
 typedef struct {
     item_type type;
@@ -195,6 +195,11 @@ static void build_items(void) {
     add_choice("radio.ta", N_("Traffic announcements of other stations"), TA_V, TA_L, 2);
     add_choice("radio.ta_volume", N_("Volume of traffic announcements"), TV_V, TV_L, 6);
     add_choice("radio.hbbtv", N_("Radio stations with an HbbTV app"), RH_V, RH_L, 2);
+    if (act.reception) {
+        add(T_HEADER, NULL, N_("Reception"));
+        add(T_OPEN, NULL, N_("Tuners, networks and scan"));
+        add(T_TEXT, "dish.addr", N_("Address of the dish positioner"));
+    }
     add(T_HEADER, NULL, N_("HbbTV"));
     add_choice("hbbtv.egress", N_("Internet access"), EG_V, EG_L, 3);
     add(T_TEXT, EGRESS_PROXY, N_("Fixed proxy"));
@@ -247,6 +252,8 @@ static void build_items(void) {
         memcpy(t->orig, t->value, sizeof(t->orig));
     }
 }
+
+static int is_action(const item *t) { return t->type == T_OPEN || t->type == T_SAVE || t->type == T_CANCEL; }
 
 static int selectable(int i) { return i >= 0 && i < nitems && items[i].type != T_HEADER; }
 
@@ -337,7 +344,7 @@ static void render(void) {
         if (t->type == T_HEADER) continue;
         if (i < sel) first = 0;
         skin_item_int(vs, "rows", i, "sel", i == sel && !in_secs);
-        if (t->type == T_SAVE || t->type == T_CANCEL) continue;
+        if (is_action(t)) continue;
         char v[300];
         value_text(t, v, sizeof(v));
         skin_item_str(vs, "rows", i, "value", v);
@@ -361,7 +368,7 @@ static void build_rows(void) {
     skin_list_begin(vs, "rows");
     for (int i = 0; i < nitems; i++) {
         item *t = &items[i];
-        int action = t->type == T_SAVE || t->type == T_CANCEL;
+        int action = is_action(t);
         int k = skin_list_add(vs, "rows", t->type == T_HEADER ? "header" : action ? "action" : "item");
         skin_item_str(vs, "rows", k, "label", _(t->label));
         skin_item_int(vs, "rows", k, "choice", t->type == T_CHOICE);
@@ -658,6 +665,11 @@ static void activate(int dir) {
             apply_server(srv_sel);
         }
         break;
+    case T_OPEN:
+        if (dir < 0) return;
+        skin_show(vs, 0); /* a page of its own; this one waits behind it (settings_return) */
+        act.reception();
+        return;
     case T_SAVE:
         if (!dir) save();
         return;
@@ -748,6 +760,14 @@ void settings_close(void) {
 }
 
 int settings_visible(void) { return vis; }
+
+void settings_return(void) {
+    if (!vis || looking) return;
+    skin_show(vs, 1);
+    skin_front(vs);
+    render();
+}
+
 int settings_looking(void) { return looking; }
 
 int settings_key(int key) {

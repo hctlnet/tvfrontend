@@ -8,6 +8,8 @@
 
 #include <stddef.h>
 
+#define FETCH_URL_MAX 2048 /* a longer address is cut off */
+
 /* status: HTTP status (0 = no connection), body NUL-terminated or NULL */
 typedef void (*fetch_cb)(void *user, int status, const char *body, size_t len);
 

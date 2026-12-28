@@ -318,6 +318,7 @@ All settings are on the settings page (**hold red**). It opens in the list of it
 | Skin | One for all screens, or another one for a group of them |
 | TVheadend | Server search, address, ports and login, profile for radio, traffic announcements of other stations and their volume, radio stations with an HbbTV app |
 | HbbTV | Internet access of the apps, device identification |
+| Reception | Opens a page for tuners, networks and scans; with our tvheadend fork also blind scan and LNB alignment, with a dish positioner the dish. Needs a tvheadend login with admin rights |
 | Kodi remote (Kore) | Name, ports and login |
 | Save | *Save and restart* |
 
