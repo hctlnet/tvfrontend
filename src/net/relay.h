@@ -35,10 +35,6 @@ void relay_url(const char *url, char *out, size_t n);
  * relay forwards the POST according to the egress rules (hbbdrm_proxy) */
 void relay_license_url(const char *url, char *out, size_t n);
 
-/* License requests: 1 = request and response in full in the log, 0 = one
- * line per request and response (error text on error status) */
-void relay_license_dump(int on);
-
 /* Serve a file at http://127.0.0.1:<port>/f/<name> (up to 8 of them);
  * only names registered this way, no paths from the request */
 void relay_add_file(const char *name, const char *path, const char *type);

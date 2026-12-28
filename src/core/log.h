@@ -26,3 +26,8 @@ int64_t mt_now_ns(void);
 double mt_ms(void);
 
 void mt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/* An address for the log: without its credentials, its query and long parts of its
+ * path, which may be tokens. Returns out. */
+#define MT_URL 240
+const char *mt_log_url(const char *url, char out[MT_URL]);

@@ -367,15 +367,12 @@ static void build_digest(const char *www, const url_parts *u, char *out, size_t 
 /* One request; reads the header, puts the start of the body into c->pre. www receives
  * WWW-Authenticate (if present). */
 static __thread const char *t_extra; /* extra header lines (http_open_hdr) */
-/* http_request: method, body, every status counts as a response, response header */
+/* http_request: method, body, every status counts as a response */
 static __thread const char *t_method;
 static __thread const void *t_body;
 static __thread size_t t_body_len;
 static __thread int t_any;
 static __thread long long t_range_to = -1; /* http_open_span: end of the range */
-static __thread char t_head[4096];
-
-const char *http_last_head(void) { return t_head; }
 
 /* send everything (body: send() may write partially) */
 static int io_send_all(http_conn *c, const void *b, size_t n) {
@@ -447,7 +444,6 @@ static int do_request(const url_parts *u, const char *auth_line, long long range
         end = strstr(hdr, "\r\n\r\n");
     }
     size_t head_len = (size_t) (end - hdr) + 4;
-    if (t_any) snprintf(t_head, sizeof(t_head), "%.*s", (int) (end - hdr), hdr);
     c->pre_len = hl - head_len;
     if (c->pre_len > sizeof(c->pre)) {
         c->pre_len = sizeof(c->pre);
@@ -594,7 +590,6 @@ int http_request(const char *method, const char *url, const char *extra_headers,
     t_body_len = len;
     t_extra = extra_headers;
     t_any = 1;
-    t_head[0] = 0;
     int r = http_open_ex(url, NULL, NULL, -1, hook, out);
     t_method = NULL;
     t_body = NULL;
@@ -648,7 +643,8 @@ int http_open_ex(const char *url, const char *user, const char *pass, long long 
         if ((st == 301 || st == 302 || st == 303 || st == 307 || st == 308) && out->location[0] && hop < 5) {
             char next[4096];
             http_join_url(cur, out->location, next, sizeof(next));
-            if (!t_quiet) mt_log("[http] %d -> %.200s", st, next);
+            char lu[MT_URL];
+            if (!t_quiet) mt_log("[http] %d -> %s", st, mt_log_url(next, lu));
             conn_drop(hook, out);
             /* 301-303 after POST: continue with GET without body (like browsers) */
             if (st != 307 && st != 308 && t_body) {

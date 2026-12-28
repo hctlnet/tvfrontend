@@ -6,7 +6,7 @@
  * or pre-delivered licence), rights errors via subscription (getRightsError).
  * The TV's DRM client fetches the licence itself; the media load refers to it
  * with option.drm = {type:"playready", clientId} (hbbmedia.c).
- * See scratchpad/drm-playready.md (design note). Main thread only.
+ * Main thread only.
  */
 #pragma once
 
@@ -32,10 +32,10 @@ void hbbdrm_send(const char *msg_type, const char *msg, const char *system_id, h
  * app) */
 void hbbdrm_reset(void);
 
-/* Licence requests (debug command DRMPROXY 0|1|2, default 1): 1 = LA_URL
+/* Licence requests (debug command DRMPROXY 0|1, default 1): 1 = LA_URL
  * of subsequent initiators points to the relay (relay_license_url),
  * which forwards according to the egress rules, one log line per licence;
- * 2 = additionally the full request and response in the log; 0 = direct */
+ * 0 = direct */
 void hbbdrm_proxy(int mode);
 
 /* Release the client (end of session/app) */

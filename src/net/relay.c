@@ -192,7 +192,8 @@ static void refuse(int fd, const char *target) {
     int tell = !last || now < last || now - last >= 60;
     if (tell) last = now;
     pthread_mutex_unlock(&g_lock);
-    if (tell) mt_log("[relay] refused: %.120s", target);
+    char lu[MT_URL];
+    if (tell) mt_log("[relay] refused: %s", mt_log_url(target, lu));
     reply(fd, 403, "Forbidden");
 }
 
@@ -689,26 +690,9 @@ static void do_media(int fd, const char *method, const char *target, const char 
 
 #define LIC_MAX (256u << 10)
 
-static int g_lic_dump; /* request and response in full in the log */
-
-void relay_license_dump(int on) { g_lic_dump = on; }
-
-/* text in pieces into the log (lines up to 2 KB), line breaks as spaces */
-static void log_block(const char *tag, const char *data, size_t len) {
-    char buf[1201];
-    for (size_t i = 0; i < len; i += 1200) {
-        size_t k = len - i < 1200 ? len - i : 1200;
-        memcpy(buf, data + i, k);
-        buf[k] = 0;
-        for (size_t j = 0; j < k; j++)
-            if (buf[j] == '\r' || buf[j] == '\n' || buf[j] == 0) buf[j] = ' ';
-        mt_log("[lic] %s %zu/%zu %s", tag, i, len, buf);
-    }
-}
-
 /* The DRM client of webOS 4 takes the license address out of the initiator as it stands in
  * the XML, with "&amp;" for every "&". The license server would then find only the first
- * parameter of the query (ORF: 403 "Token missing"). */
+ * parameter of the query, and refuse the request. */
 static void plain_ampersands(char *s) {
     char *o = s;
     for (; *s; s++) {
@@ -720,8 +704,8 @@ static void plain_ampersands(char *s) {
 
 /* http://127.0.0.1:<port>/l/<key>/<base64url(scheme://host)>/<path>: POST of the
  * TV's DRM client (PlayReady challenge) to scheme://host/<path> according to the
- * egress rules, request (header, body) and response (status, header, body)
- * in full in the log - for capturing and reproducing on a PC */
+ * egress rules. The log gets the address without its query, the status and the sizes:
+ * the rest is the user's licence */
 static void do_license(int fd, const char *method, const char *target, const char *head, const char *pre,
                        size_t prelen) {
     char origin[ORIGIN_MAX], url[URL_MAX];
@@ -760,19 +744,8 @@ static void do_license(int fd, const char *method, const char *target, const cha
         have += (size_t) r;
     }
     body[have] = 0;
-    /* request header without the first line, on one line */
-    const char *hl = strstr(head, "\r\n");
-    char hcopy[2048];
-    snprintf(hcopy, sizeof(hcopy), "%s", hl ? hl + 2 : "");
-    for (char *p = hcopy; *p; p++)
-        if (*p == '\r' || *p == '\n') *p = ' ';
-    if (g_lic_dump) {
-        mt_log("[lic] %s %s (%zu bytes)", method, url, have);
-        mt_log("[lic] header: %s", hcopy);
-        log_block(">", body, have);
-    } else {
-        mt_log("[lic] %s %.160s (%zu bytes)", method, url, have);
-    }
+    char lu[MT_URL];
+    mt_log("[lic] %s %s (%zu bytes)", method, mt_log_url(url, lu), have);
     char extra[1200];
     int n = 0;
     extra[0] = 0;
@@ -795,17 +768,7 @@ static void do_license(int fd, const char *method, const char *target, const cha
         if (r <= 0) break;
         rl += (size_t) r;
     }
-    char rhead[4096];
-    snprintf(rhead, sizeof(rhead), "%s", http_last_head());
-    for (char *p = rhead; *p; p++)
-        if (*p == '\r' || *p == '\n') *p = ' ';
     mt_log("[lic] response %d %s, %zu bytes", c.status, c.content_type, rl);
-    if (g_lic_dump) {
-        mt_log("[lic] response header: %s", rhead);
-        if (resp) log_block("<", resp, rl);
-    } else if (resp && (c.status < 200 || c.status >= 300)) {
-        log_block("<", resp, rl < 1200 ? rl : 1200); /* error text of the license server */
-    }
     char hd[512];
     int hn = snprintf(hd, sizeof(hd), "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
                       c.status, c.status == 200 ? "OK" : "Error", c.content_type[0] ? c.content_type : "text/xml", rl);

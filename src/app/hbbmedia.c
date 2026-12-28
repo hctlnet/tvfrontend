@@ -170,7 +170,8 @@ void hbbmedia_play(int id, const char *url, const char *mime, double start) {
     if (g_background) {
         /* the media server does not answer a load from an app in the background
          * (webOS 4: it spun at 100 % CPU until TVF quit) */
-        mt_log("[media] TVF in the background: not loading %.200s", url);
+        char lu[MT_URL];
+        mt_log("[media] TVF in the background: not loading %s", mt_log_url(url, lu));
         act.update(id, "error", -1, -1, -1);
         return;
     }
@@ -193,7 +194,8 @@ void hbbmedia_play(int id, const char *url, const char *mime, double start) {
         S.own_dur = 0;
         S.own_t_at = 0;
         snprintf(S.own_url, sizeof(S.own_url), "%s", url);
-        mt_log("[media] HLS via own player: %s", url);
+        char lu[MT_URL];
+        mt_log("[media] HLS via own player: %s", mt_log_url(url, lu));
         player_play_hls(g_pl, url, S.start);
         return;
     }
@@ -223,7 +225,7 @@ static void ums_load(const char *url, const char *mime) {
     }
     if (host[0] && egress_for(host, px, sizeof(px))[0]) {
         relay_url(url, rel, sizeof(rel));
-        if (rel[0]) mt_log("[media] via %s (relay)", px);
+        if (rel[0]) mt_log("[media] through a proxy (relay)");
     }
     cJSON *p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "uri", rel[0] ? rel : url);
@@ -244,7 +246,8 @@ static void ums_load(const char *url, const char *mime) {
     char *s = cJSON_PrintUnformatted(p);
     cJSON_Delete(p);
     if (!s) return;
-    mt_log("[media] load %s", s);
+    char lu[MT_URL];
+    mt_log("[media] load %s from %.1f s%s", mt_log_url(url, lu), S.start, g_drm ? ", with DRM" : "");
     call("load", s, 0);
     free(s);
 }

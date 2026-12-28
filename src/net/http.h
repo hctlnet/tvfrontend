@@ -106,9 +106,6 @@ int http_open_ex(const char *url, const char *user, const char *pass, long long 
 int http_request(const char *method, const char *url, const char *extra_headers, const void *body, size_t len,
                  const http_hook *hook, http_conn *out);
 
-/* Response header of this thread's last http_request (without the blank line) */
-const char *http_last_head(void);
-
 /* Like recv(): >0 bytes, 0 at end of connection, <0 on error/timeout. */
 ssize_t http_read(http_conn *c, void *buf, size_t len);
 
