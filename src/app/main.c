@@ -18,6 +18,7 @@
 #include "cJSON.h"
 #include "choice.h"
 #include "debugctl.h"
+#include "dish.h"
 #include "epg.h"
 #include "svclist.h"
 #include "fetch.h"
@@ -48,6 +49,7 @@
 #include "recplay.h"
 #include "skin.h"
 #include "settings.h"
+#include "server.h"
 #include "subs.h"
 #include "sidedata.h"
 #include "pmtinfo.h"
@@ -57,6 +59,7 @@
 #include "info.h"
 #include "tvhstat.h"
 #include "tvsrc.h"
+#include "tvhapi.h"
 #include "svcsrc.h"
 #include "ui_sdl.h"
 
@@ -148,6 +151,7 @@ typedef struct {
     int hbb_bc_off;       /* ... because the page stopped the TV picture */
     uint32_t hbb_bc_off_at; /* the page's stop() pending until then (HBB_BC_OFF_MS), 0 = none */
     uint32_t hbb_bc_on_at;  /* the picture that the page has returned comes back then (HBB_BC_ON_MS) */
+    int rx_live_off;      /* live picture stopped: the reception page needs its tuner */
     int hbb_prestarted;
     int pointer;
     uint32_t mouse_at, ok_pending;
@@ -313,6 +317,9 @@ static void apply_audio_pref(int ch) {
     player_set_audio_pref(app.pl, cJSON_IsString(l) ? l->valuestring : NULL, cJSON_IsNumber(t) ? t->valueint : 0,
                           cJSON_IsString(c) ? c->valuestring : NULL);
 }
+
+/* the live picture is off on purpose */
+static int live_held(void) { return app.hbbtv_live_off || app.rx_live_off; }
 
 /* the live picture from app.url, or from the HTTP stream of the channel (livehttp.h) */
 static void live_start(void) {
@@ -608,6 +615,14 @@ static void retry_clear(void) {
     app.retry_text[0] = 0;
 }
 
+/* the dish turns, or did less than ms ago: no channel can answer meanwhile, and the small picture of it says so */
+static int dish_since(uint32_t nowt, uint32_t ms) {
+    static uint32_t at;
+    if (dish_get()->turning) at = nowt ? nowt : 1;
+    if (at && nowt - at >= ms) at = 0;
+    return at != 0;
+}
+
 /* Channel not responding, not available or broken off: hint with a
  * countdown to the next attempt, during the attempt "retrying",
  * on the first attempt already after RETRY_HINT_MS without a reply.
@@ -655,7 +670,7 @@ static void retry_status(const player_status *rs, uint32_t nowt) {
         else snprintf(msg, sizeof(msg), _("%s delivers no picture \xE2\x80\x93 retrying in %d s"), name, left);
     } else if (app.retries > 0 && !rs->first_frame) {
         snprintf(msg, sizeof(msg), _("%s \xE2\x80\x93 retrying \xE2\x80\xA6"), name);
-    } else if (rs->http_wait_ms >= RETRY_HINT_MS) {
+    } else if (rs->http_wait_ms >= RETRY_HINT_MS && !dish_since(nowt, RETRY_HINT_MS)) {
         snprintf(msg, sizeof(msg), _("%s is not responding \xE2\x80\xA6"), name);
     }
     if (!strcmp(msg, app.retry_text)) return;
@@ -677,7 +692,7 @@ static void radio_update(void) {
     player_status rs;
     player_status_get(app.pl, &rs);
     int radio = rs.radio || (tvsrc_channel_radio(app.channel) && rs.active && !rs.first_frame);
-    int on = radio && app.url[0] && !app.background && !recplay_active() && !app.hbbtv_live_off && !hbbweb_active();
+    int on = radio && app.url[0] && !app.background && !recplay_active() && !live_held() && !hbbweb_active();
     if (on) {
         epg_entry now, next;
         osd_get_nownext(&now, &next);
@@ -804,7 +819,7 @@ static void ta_volume_update(void) {
     if (!g_ta_steps && !tav.net) return;
     uint32_t now = SDL_GetTicks();
     /* (during a recording the station of before says nothing any more) */
-    int on = !app.background && !recplay_active() && !app.hbbtv_live_off &&
+    int on = !app.background && !recplay_active() && !live_held() &&
              ((sidedata_traffic() & 1) || ta.to || g_ta_test);
     if (on) {
         tav.off_at = 0;
@@ -857,10 +872,28 @@ static int saver_wake(void) {
 
 static int tvf_overlay(void);
 
+/* the live picture does not come: if a dish turns for it, that is shown meanwhile. Not at once, or every channel change
+ * would ask the positioner */
+#define DISH_AFTER_MS 1500
+static void dish_overlay_update(void) {
+    static uint32_t since;
+    player_status rs;
+    uint32_t nowt = SDL_GetTicks();
+    int waits = app.url[0] && !app.background && !live_held() && !recplay_active() && !tvf_overlay();
+    if (waits) {
+        player_status_get(app.pl, &rs);
+        waits = !rs.first_frame && !player_paused(app.pl);
+    }
+    if (!waits) since = 0;
+    else if (!since) since = nowt ? nowt : 1;
+    dish_overlay(DISH_LIVE, waits && nowt - since >= DISH_AFTER_MS);
+}
+
 /* the picture stands still: radio, a paused picture, a TVF menu, no picture
  * at all. Not with HbbTV (its own window, maybe a video) and not in the background */
 static int screen_still(void) {
     if (app.background || hbbweb_active() || app.hbbtv_live_off) return 0;
+    if (server_measuring()) return 0; /* somebody turns a dish by it: the values must stay readable */
     if (radio_visible() || tvf_overlay() || player_paused(app.pl)) return 1;
     if (!app.url[0]) return !recplay_active(); /* nothing playing */
     player_status rs;
@@ -1086,7 +1119,7 @@ static void info_rx_update(void) {
 /* the audio track remembered for the channel has turned out to be only in its HTTP stream (the PMT
  * lookup of a subscription without it): go over to that */
 static void live_http_tick(void) {
-    if (!livehttp_merged() || app.background || recplay_active() || app.hbbtv_live_off || !app.url[0]) return;
+    if (!livehttp_merged() || app.background || recplay_active() || live_held() || !app.url[0]) return;
     player_track t[PLAYER_MAX_TRACKS];
     int cur, n = player_audio_tracks(app.pl, t, PLAYER_MAX_TRACKS, &cur), i = livehttp_wanted(t, n, cur);
     if (i < 0) return;
@@ -1096,7 +1129,7 @@ static void live_http_tick(void) {
 
 static void reception_tick(void) {
     uint32_t want = 0;
-    if (!app.background && !recplay_active() && app.url[0] && !app.hbbtv_live_off) {
+    if (!app.background && !recplay_active() && app.url[0] && !live_held()) {
         player_status st;
         player_status_get(app.pl, &st);
         uint32_t ch = tvsrc_status_channel(app.channel);
@@ -1175,7 +1208,8 @@ static void on_play(const tvsrc_play_info *p) {
         return;
     }
     apply_audio_pref(ch);
-    if (!app.background) live_start();
+    if (!initial) app.rx_live_off = 0; /* chosen from outside (Kore) while the reception page is open */
+    if (!app.background && !live_held()) live_start();
 }
 
 /* ---------------- From tvsrc/tvrec ---------------- */
@@ -1292,12 +1326,14 @@ static void svs_channel_added(const char *id, uint32_t channel, int existing, co
         if (err && !strcmp(err, "noaccess"))
             snprintf(msg, sizeof(msg), "%s", _("Making a channel needs the admin right in TVH"));
         else snprintf(msg, sizeof(msg), "%s: %s", _("No channel made"), err ? err : "?");
-        if (svclist_visible()) svclist_note(msg);
+        if (server_visible()) server_note(msg);
+        else if (svclist_visible()) svclist_note(msg);
         else osd_message(msg, 5000, 1);
         return;
     }
     snprintf(msg, sizeof(msg), "%s: %s", existing ? _("Channel exists already") : _("Channel made"), g_add_name);
-    if (svclist_visible()) svclist_note(msg);
+    if (server_visible()) server_note(msg);
+    else if (svclist_visible()) svclist_note(msg);
     else osd_message(msg, 4000, 0);
     svclist_channel_added(id);
 }
@@ -1308,7 +1344,7 @@ static void svs_channel_added(const char *id, uint32_t channel, int existing, co
  * or a recording or HbbTV media are currently playing instead of live. In timeshift
  * it stays time-shifted (back to live: Back) */
 static int tune_is_noop(int channel) {
-    if (channel != app.channel || !app.url[0] || recplay_active() || app.hbbtv_live_off) return 0;
+    if (channel != app.channel || !app.url[0] || recplay_active() || live_held()) return 0;
     player_status st;
     player_status_get(app.pl, &st);
     if (!st.active || !st.first_frame || st.ended || app.retry_at || app.retries) return 0;
@@ -1516,11 +1552,15 @@ static void open_info(void) {
 }
 
 static int tvf_overlay(void) {
-    return settings_visible() || subs_adjusting() || aoff_adjusting || choice_visible() || ttx_visible() || recdlg_visible() || recbrowser_visible() ||
+    return server_visible() || settings_visible() || subs_adjusting() || aoff_adjusting || choice_visible() || ttx_visible() || recdlg_visible() || recbrowser_visible() ||
            epg_visible() || svclist_visible() || info_visible();
 }
 
 static void on_key(int key) {
+    if (server_visible()) { /* (over the settings, from where it opens) */
+        server_key(key);
+        return;
+    }
     if (settings_visible()) {
         settings_key(key);
         return;
@@ -1669,7 +1709,7 @@ static void hbb_live_apply(void) {
         player_stop(app.pl);
     } else if (!off && app.hbbtv_live_off) {
         app.hbbtv_live_off = 0;
-        if (app.url[0] && !app.background) live_start();
+        if (app.url[0] && !app.background && !live_held()) live_start();
     }
 }
 
@@ -1717,7 +1757,7 @@ static void hbb_broadcast_tick(void) {
 static int hbb_broadcast_shown(void) {
     player_status st;
     player_status_get(app.pl, &st);
-    return !app.hbbtv_live_off && st.active && st.first_frame;
+    return !live_held() && st.active && st.first_frame;
 }
 
 static void hbb_step(int dir) { tvsrc_step(dir); }
@@ -1824,7 +1864,7 @@ static void hbb_closed(void) {
      * right away (not only via the retry) */
     player_status st;
     player_status_get(app.pl, &st);
-    if (app.url[0] && !app.background && !recplay_active() && (st.ended || !st.active)) {
+    if (app.url[0] && !app.background && !recplay_active() && !live_held() && (st.ended || !st.active)) {
         mt_log("[app] after HbbTV: restarting live picture");
         app.retries = 0;
         app.retry_at = 0;
@@ -1847,7 +1887,8 @@ static void on_pointer(int ev, int x, int y) {
         return;
     }
     if (subs_adjusting() || aoff_adjusting || ttx_visible()) return;
-    if (settings_visible()) settings_pointer(ev, x, y);
+    if (server_visible()) server_pointer(ev, x, y);
+    else if (settings_visible()) settings_pointer(ev, x, y);
     else if (choice_visible()) choice_pointer(ev, x, y);
     else if (recdlg_visible()) recdlg_pointer(ev, x, y);
     else if (recbrowser_visible()) recbrowser_pointer(ev, x, y);
@@ -1900,6 +1941,7 @@ static void on_wheel(int dir) {
     int key = dir > 0 ? KEY_UP : KEY_DOWN;
     if (aoff_adjusting) aoff_key(dir > 0 ? KEY_RIGHT : KEY_LEFT); /* offsets: up = later */
     else if (subs_adjusting()) subs_adjust_key(dir > 0 ? KEY_RIGHT : KEY_LEFT);
+    else if (server_visible()) server_wheel(dir);
     else if (settings_visible()) settings_wheel(dir);
     else if (choice_visible()) choice_key(key);
     else if (ttx_visible()) ttx_key(key); /* Up = next page */
@@ -2007,6 +2049,41 @@ static void settings_guide(int on, int grid) {
     }
     epg_open(app.channel > 0 ? app.channel : tvsrc_channel());
     epg_view(grid);
+}
+
+/* a service of the page for reception and scan */
+/* The live picture of this TV takes a tuner, and its RF input is set to the polarisation of its transponder: what the
+ * reception page starts would wait for that tuner, or be refused. A channel over IP or a recording is in nobody's way. */
+static int reception_live_on(void) {
+    return app.url[0] && !app.background && !recplay_active() && !live_held() &&
+           (app.svc_mode || tvsrc_status_channel(app.channel) != 0);
+}
+
+static void reception_live_hold(int hold) {
+    if (hold && reception_live_on()) {
+        app.rx_live_off = 1;
+        mt_log("[app] live picture stopped for the reception page");
+        hbbweb_close("reception page");
+        tshift_stop();
+        player_stop(app.pl);
+    } else if (!hold && app.rx_live_off) {
+        app.rx_live_off = 0;
+        if (!app.url[0] || app.background || recplay_active()) return;
+        mt_log("[app] live picture again");
+        app.hbb_pre_at = SDL_GetTicks() + HBB_PRELOAD_MS;
+        app.retries = 0;
+        app.retry_at = 0;
+        app.stalled = 0;
+        live_source();
+        live_start();
+    }
+}
+
+static void reception_play(const char *id, const char *name) {
+    app.rx_live_off = 0; /* (this channel does not come back) */
+    settings_close(); /* (first: it would come back into view) */
+    server_close();
+    app_play_service(id, name);
 }
 
 static void open_settings(void) {
@@ -2480,6 +2557,7 @@ static void go_background(const char *why) {
     sidedata_traffic_lost();
     reset_keys();
     mt_log("[app] background (%s): playback stopped", why);
+    server_pause(1);
     /* the HbbTV app ends like on an input change of the TV; its media server
      * pipeline would otherwise keep the decoder */
     hbbmedia_background(1);
@@ -2497,8 +2575,9 @@ static void go_foreground(const char *why) {
     app.background = 0;
     mt_log("[app] foreground (%s)", why);
     hbbmedia_background(0);
+    server_pause(0);
     if (recplay_active()) recplay_resume();
-    else if (app.url[0]) {
+    else if (app.url[0] && !app.rx_live_off) {
         tshift_on_play(livehttp_on() ? "" : app.url, app.timeshift);
         live_start();
     }
@@ -3088,6 +3167,9 @@ int main(int argc, char *argv[]) {
         }
         pmtinfo_init(tc.tvh_host, tc.http_port, tc.user, tc.pass);
         livehttp_init(tc.tvh_host, tc.http_port, tc.user, tc.pass);
+        char port[16];
+        snprintf(port, sizeof(port), "%d", tc.http_port);
+        tvhapi_init(tc.tvh_host, port, tc.user, tc.pass);
         snprintf(g_htsp_host, sizeof(g_htsp_host), "%s", tc.tvh_host);
         g_htsp_port = tc.htsp_port;
         static const svcsrc_actions ssa = {.sources = svclist_on_sources,
@@ -3244,8 +3326,16 @@ int main(int argc, char *argv[]) {
     ttx_actions ta = {ttx_zap, sidedata_ttx_initial_page};
     ttx_init(res, &ta);
     choice_init();
-    static const settings_actions sta = {settings_restart, cfg_get, app_find, settings_guide, tv_keyboard};
+    static const settings_actions sta = {settings_restart, cfg_get, app_find, settings_guide, tv_keyboard, server_open};
     settings_init(&sta);
+    {
+        char addr[128];
+        cfg_get("dish.addr", addr, sizeof(addr));
+        dish_init(addr);
+        static const server_actions sva = {reception_play, svl_add_channel, settings_return, reception_live_on,
+                                           reception_live_hold};
+        server_init(&sva); /* above the settings; the selection window comes to the front by itself */
+    }
     saver_init(); /* topmost */
     /* power on/off: for kodi_request, and a TV that switches a panel TVF turned
      * off on again by itself, keeping the key (webOS 4) */
@@ -3343,7 +3433,7 @@ int main(int argc, char *argv[]) {
         /* live stream broken off (tvh restart, network): reconnect, with
          * growing intervals; when time-shifted, back to live */
         /* (not while HbbTV media are playing instead of live: they have the decoder) */
-        if (!app.background && !recplay_active() && app.url[0] && !player_paused(app.pl) && !app.hbbtv_live_off) {
+        if (!app.background && !recplay_active() && app.url[0] && !player_paused(app.pl) && !live_held()) {
             player_status rs;
             player_status_get(app.pl, &rs);
             uint32_t nowt = SDL_GetTicks();
@@ -3384,6 +3474,7 @@ int main(int argc, char *argv[]) {
         }
         live_http_tick();
         reception_tick();
+        dish_overlay_update();
         radio_update();
         ta_update();
         ta_volume_update();

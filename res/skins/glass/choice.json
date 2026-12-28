@@ -24,6 +24,14 @@
    "long": "dots"
   },
   {
+   "type": "label",
+   "style": "dl_text",
+   "text": "{text}",
+   "w": "100%",
+   "long": "wrap",
+   "visible": "text"
+  },
+  {
    "type": "list",
    "items": "options",
    "templates": {

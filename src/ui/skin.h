@@ -79,6 +79,9 @@ void skin_item_show(skin_view *v, const char *key, int index);
 /* a number of the layout's "params" (rows of a page, widths the code lays cells out by; may come of its lists) */
 int skin_param(const skin_view *v, const char *name, int def);
 
+/* a colour of the skin by its name ("accent", "good", ...), for what the code draws itself in a box of the layout */
+lv_color_t skin_color(const skin_view *v, const char *name);
+
 /* show or hide the view, with the transition of the skin */
 void skin_show(skin_view *v, int on);
 int skin_shown(const skin_view *v);

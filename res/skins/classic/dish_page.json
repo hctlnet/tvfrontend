@@ -1,0 +1,53 @@
+{
+ "type": "box",
+ "style": "panel sv_dish",
+ "align": "bottom_right",
+ "x": -72,
+ "y": -24,
+ "w": "content",
+ "h": "content",
+ "flow": "row",
+ "cross": "center",
+ "gap": 26,
+ "show": {
+  "ms": 250,
+  "fade": true
+ },
+ "hide": {
+  "ms": 250,
+  "fade": true
+ },
+ "children": [
+  {
+   "type": "box",
+   "style": "sv_small",
+   "id": "sky",
+   "w": 250,
+   "h": 132
+  },
+  {
+   "type": "box",
+   "w": "content",
+   "h": "content",
+   "flow": "column",
+   "gap": 6,
+   "children": [
+    {
+     "type": "label",
+     "style": "sv_at",
+     "text": "{title}",
+     "w": 400,
+     "long": "wrap"
+    },
+    {
+     "type": "label",
+     "style": "sv_detail",
+     "text": "{sub}",
+     "w": 400,
+     "long": "dots",
+     "visible": "sub"
+    }
+   ]
+  }
+ ]
+}

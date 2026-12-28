@@ -12,6 +12,14 @@
    "text": "{title}"
   },
   {
+   "type": "label",
+   "style": "dl_text",
+   "text": "{text}",
+   "w": "100%",
+   "long": "wrap",
+   "visible": "text"
+  },
+  {
    "type": "box",
    "style": "dl_line",
    "w": "100%",

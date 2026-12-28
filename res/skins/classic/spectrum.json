@@ -1,0 +1,342 @@
+{
+ "type": "box",
+ "style": "st_root",
+ "w": 1920,
+ "h": 1080,
+ "children": [
+  {
+   "type": "label",
+   "style": "st_title",
+   "text": "{title}",
+   "w": 1100,
+   "long": "dots",
+   "x": 72,
+   "y": 40
+  },
+  {
+   "type": "label",
+   "style": "sv_count",
+   "text": "{state}",
+   "w": 668,
+   "long": "dots",
+   "x": 1180,
+   "y": 58
+  },
+  {
+   "type": "box",
+   "style": "sv_run",
+   "x": 1180,
+   "y": 22,
+   "w": 668,
+   "h": 98,
+   "visible": "run",
+   "children": [
+    {
+     "type": "spinner",
+     "style": "sv_spin",
+     "indicator": "sv_spin_ind",
+     "w": 56,
+     "h": 56,
+     "align": "left_mid",
+     "x": 18,
+     "ms": 1100,
+     "arc": 240
+    },
+    {
+     "type": "label",
+     "style": "sv_runt",
+     "text": "{run.text}",
+     "w": 556,
+     "long": "dots",
+     "x": 92,
+     "y": 8
+    },
+    {
+     "type": "bar",
+     "style": "sv_runb",
+     "value": "run.bar",
+     "indicator": "sv_runb_ind",
+     "x": 92,
+     "y": 50,
+     "w": 552,
+     "h": 10
+    },
+    {
+     "type": "label",
+     "style": "sv_runs",
+     "text": "{run.sub}",
+     "w": 556,
+     "long": "dots",
+     "x": 92,
+     "y": 66
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "style": "st_note",
+   "text": "{note}",
+   "w": 1090,
+   "long": "dots",
+   "x": 72,
+   "y": 100,
+   "visible": "note"
+  },
+  {
+   "type": "box",
+   "x": 72,
+   "y": 136,
+   "w": 1776,
+   "h": 740,
+   "visible": "graphs",
+   "children": [
+    {
+     "type": "box",
+     "style": "sv_plot",
+     "id": "graph.H",
+     "x": 0,
+     "y": 0,
+     "w": 1776,
+     "h": 362
+    },
+    {
+     "type": "box",
+     "style": "sv_plot",
+     "id": "graph.V",
+     "x": 0,
+     "y": 378,
+     "w": 1776,
+     "h": 362
+    }
+   ]
+  },
+  {
+   "type": "box",
+   "x": 72,
+   "y": 136,
+   "w": 1776,
+   "h": 790,
+   "visible": "live",
+   "children": [
+    {
+     "type": "box",
+     "x": 0,
+     "y": 0,
+     "w": "content",
+     "h": "content",
+     "flow": "row",
+     "cross": "end",
+     "gap": 14,
+     "children": [
+      {
+       "type": "label",
+       "style": "sv_big",
+       "text": "{lv.cn}"
+      },
+      {
+       "type": "label",
+       "style": "sv_unit",
+       "text": "{lv.cn_u}"
+      }
+     ]
+    },
+    {
+     "type": "label",
+     "style": "sv_at",
+     "text": "{lv.best}",
+     "w": 420,
+     "long": "dots",
+     "x": 620,
+     "y": 20
+    },
+    {
+     "type": "label",
+     "style": "sv_detail",
+     "text": "{lv.level}",
+     "w": 420,
+     "long": "dots",
+     "x": 620,
+     "y": 62
+    },
+    {
+     "type": "label",
+     "style": "sv_at sv_right",
+     "text": "{lv.window}",
+     "w": 716,
+     "long": "dots",
+     "x": 1060,
+     "y": 20
+    },
+    {
+     "type": "label",
+     "style": "sv_detail sv_right",
+     "text": "{lv.lock}",
+     "w": 716,
+     "long": "dots",
+     "x": 1060,
+     "y": 62,
+     "style_if": {
+      "lv.locked": "sv_on"
+     }
+    },
+    {
+     "type": "box",
+     "style": "sv_plot",
+     "id": "graph.live",
+     "x": 0,
+     "y": 120,
+     "w": 1776,
+     "h": 660
+    }
+   ]
+  },
+  {
+   "type": "label",
+   "style": "sv_msg",
+   "text": "{msg}",
+   "w": 1776,
+   "long": "wrap",
+   "x": 72,
+   "y": 460,
+   "visible": "msg"
+  },
+  {
+   "type": "label",
+   "style": "sv_at",
+   "text": "{d1}",
+   "w": 1776,
+   "long": "dots",
+   "x": 72,
+   "y": 884
+  },
+  {
+   "type": "label",
+   "style": "sv_detail",
+   "text": "{d2}",
+   "w": 1200,
+   "long": "dots",
+   "x": 72,
+   "y": 922
+  },
+  {
+   "type": "label",
+   "style": "sv_detail sv_right",
+   "text": "{d3}",
+   "w": 558,
+   "long": "dots",
+   "x": 1290,
+   "y": 922
+  },
+  {
+   "type": "label",
+   "style": "st_foot",
+   "text": "{foot}",
+   "x": 72,
+   "y": 1026
+  },
+  {
+   "type": "box",
+   "x": 72,
+   "y": 984,
+   "w": 1776,
+   "h": 32,
+   "flow": "row",
+   "cross": "center",
+   "gap": 36,
+   "children": [
+    {
+     "type": "box",
+     "style": "sv_hint",
+     "visible": "k.red",
+     "w": "content",
+     "h": "content",
+     "flow": "row",
+     "cross": "center",
+     "gap": 10,
+     "children": [
+      {
+       "type": "box",
+       "style": "sv_key sv_key_red",
+       "w": 26,
+       "h": 14
+      },
+      {
+       "type": "label",
+       "style": "sv_hintt",
+       "text": "{k.red}"
+      }
+     ]
+    },
+    {
+     "type": "box",
+     "style": "sv_hint",
+     "visible": "k.green",
+     "w": "content",
+     "h": "content",
+     "flow": "row",
+     "cross": "center",
+     "gap": 10,
+     "children": [
+      {
+       "type": "box",
+       "style": "sv_key sv_key_green",
+       "w": 26,
+       "h": 14
+      },
+      {
+       "type": "label",
+       "style": "sv_hintt",
+       "text": "{k.green}"
+      }
+     ]
+    },
+    {
+     "type": "box",
+     "style": "sv_hint",
+     "visible": "k.yellow",
+     "w": "content",
+     "h": "content",
+     "flow": "row",
+     "cross": "center",
+     "gap": 10,
+     "children": [
+      {
+       "type": "box",
+       "style": "sv_key sv_key_yellow",
+       "w": 26,
+       "h": 14
+      },
+      {
+       "type": "label",
+       "style": "sv_hintt",
+       "text": "{k.yellow}"
+      }
+     ]
+    },
+    {
+     "type": "box",
+     "style": "sv_hint",
+     "visible": "k.blue",
+     "w": "content",
+     "h": "content",
+     "flow": "row",
+     "cross": "center",
+     "gap": 10,
+     "children": [
+      {
+       "type": "box",
+       "style": "sv_key sv_key_blue",
+       "w": 26,
+       "h": 14
+      },
+      {
+       "type": "label",
+       "style": "sv_hintt",
+       "text": "{k.blue}"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

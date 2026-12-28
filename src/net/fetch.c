@@ -14,7 +14,7 @@
 
 typedef struct job {
     struct job *next;
-    char url[1024];
+    char url[FETCH_URL_MAX];
     fetch_cb cb;
     void *user;
     int status;

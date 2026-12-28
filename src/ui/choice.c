@@ -5,7 +5,7 @@
 #include "skin.h"
 #include "ui.h"
 
-/* The skin draws it (layout "choice"): value title, list "options" (kind "option"): label, sel, checked. */
+/* The skin draws it (layout "choice"): values title, text (empty: none), list "options" (kind "option"): label, sel, checked. */
 static skin_view *vc;
 static int n_opt, idx, vis;
 static choice_cb on_pick;
@@ -30,6 +30,7 @@ void choice_open_multi(const char *title, const char *const *labels, int n, cons
     n_opt = n;
     idx = sel >= 0 && sel < n ? sel : 0;
     skin_str(vc, "title", title);
+    skin_str(vc, "text", "");
     skin_list_begin(vc, "options");
     for (int i = 0; i < n; i++) {
         int k = skin_list_add(vc, "options", "option");
@@ -44,6 +45,12 @@ void choice_open_multi(const char *title, const char *const *labels, int n, cons
     skin_show(vc, 1);
     skin_front(vc);
     skin_item_show(vc, "options", idx);
+}
+
+void choice_open_text(const char *title, const char *text, const char *const *labels, int n, int sel, choice_cb cb,
+                      void *user) {
+    choice_open(title, labels, n, -1, sel, cb, user);
+    skin_str(vc, "text", text);
 }
 
 void choice_close(void) {

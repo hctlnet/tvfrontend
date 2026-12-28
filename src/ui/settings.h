@@ -25,6 +25,8 @@ typedef struct {
     void (*guide)(int on, int grid);
     /* language of the TV's own keyboard, "" = not known; NULL = not there */
     void (*keyboard)(char *out, size_t n);
+    /* open the page for reception and scan (server.h), over this one; NULL = not there */
+    void (*reception)(void);
 } settings_actions;
 
 /* a tvh server found in the network */
@@ -49,6 +51,8 @@ void settings_open_at(const char *key, const char *note);
 void settings_servers(const settings_server *s, int n);
 void settings_close(void);
 int settings_visible(void);
+/* the page that act.reception opened is closed: this one is in view again */
+void settings_return(void);
 int settings_looking(void); /* the guide is in view for a choice (act.guide): it stays open */
 
 /* keys (app_key from keys.h); open: consumes everything, also repeats of

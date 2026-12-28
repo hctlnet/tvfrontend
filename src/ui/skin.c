@@ -599,7 +599,9 @@ static const struct {
     const char *screen, *group;
 } GROUP_OF[] = {{"banner", "banner"},    {"number", "banner"},         {"tshift", "banner"}, {"message", "banner"},
                 {"busy", "banner"},      {"guide", "guide"},           {"list", "list"},     {"info", "info"},
-                {"radio", "radio"},      {"recdlg", "recordings"}, {"recordings", "recordings"}, {"choice", "menu"},   {"settings", "menu"}};
+                {"radio", "radio"},      {"recdlg", "recordings"}, {"recordings", "recordings"}, {"choice", "menu"},   {"settings", "menu"},
+                {"server", "menu"},      {"spectrum", "menu"},         {"dish", "banner"},
+                {"dish_page", "menu"}};
 static const char *const GROUPS[] = {"banner", "guide", "list", "info", "radio", "recordings", "menu", NULL};
 #define N_GROUPS 7
 static char g_all[32] = "classic", g_group[N_GROUPS][32];
@@ -1532,6 +1534,13 @@ void skin_item_show(skin_view *v, const char *key, int index) {
 
 void skin_front(skin_view *v) {
     if (v && v->root) lv_obj_move_foreground(v->root);
+}
+
+lv_color_t skin_color(const skin_view *v, const char *name) {
+    lv_color_t c = lv_color_white();
+    int a;
+    if (v && v->sk) color_of(v->sk, name, &c, &a);
+    return c;
 }
 
 /* a number, or "@<list>.count" (the rows there is room for) / "@<list>.width" (of the room in the list) */

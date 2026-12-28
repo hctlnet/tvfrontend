@@ -30,10 +30,10 @@ skin; OK on these rows shows the guide while they are chosen. They are stored
 as `ui.size` and `ui.guide_span`; `SIZE <percent> [hours]` sets them over the
 debug port.
 
-Groups of screens: `banner` (banner, number, timeshift, message, busy),
+Groups of screens: `banner` (banner, number, timeshift, message, busy, the turning dish),
 `guide` (channel list and programme guide), `list` (all services), `info`
 (programme information), `radio`, `recordings` (the recordings and the dialog to
-record) and `menu` (settings, selection lists).
+record) and `menu` (settings, selection lists, reception and scan).
 
 A skin does not have to describe every screen: for a screen it has no layout
 for, the skin it inherits from is asked, and at the end `classic`.
@@ -213,7 +213,8 @@ by `params`: `"rows": "@rows.count"` is the number of rows of the list `rows`,
 | `tshift` | `l1`, `l2` |
 | `message` | `text`, `error` |
 | `busy` | - |
-| `guide`, `list`, `recordings`, `recdlg`, `info`, `radio`, `choice`, `settings` | see below |
+| `guide`, `list`, `recordings`, `recdlg`, `info`, `radio`, `choice`, `settings`, `server`, `spectrum` | see below |
+| `dish`, `dish_page` | `title`, `sub`; the box `sky` is where the code draws the dish. `dish` is the small picture above the live picture, `dish_page` the one above the page for reception and the spectrum |
 
 The guide (`guide.json`) is one screen with two views, the channel list with
 the programme now and next and the time grid (`grid` = 1).
@@ -284,7 +285,8 @@ everything in it and the rest of the screen black. `params`: `margin` (of its
 places, default 60), `banner_top` (after tuning the card stays above the
 banner, default 668).
 
-Selection list (`choice.json`): `title`; list `options` (kind `option`):
+Selection list (`choice.json`): `title`, `text` (a few lines above the options,
+empty: none); list `options` (kind `option`):
 `label`, `sel`, `checked`.
 
 Settings (`settings.json`): `note`, `foot`, `edit` (the keyboard is open),
@@ -298,13 +300,40 @@ three) of the kinds `keys` and `wide` (the last row) with a list `keys` in each
 (kind `key`): `label`, `sel`. The boxes with the ids `osk` and `pad` are the two
 keyboards: the row being edited is kept above them.
 
+Reception and scan (`server.json`): `title`, `path` (what is open), `count`,
+`note`, `msg` (in place of the rows), `foot`, the key hints `k.red`, `k.green`,
+`k.yellow`, `k.blue` (empty: none), `d1`, `d2`, `d3` (lines about the selected row),
+`run` (a scan or an LNB alignment runs) with `run.text`, `run.sub` and `run.bar` (0-1000,
+how far it is), and `done` (a scan has ended: what came out).
+
+- `table` (the rows are shown) with the heads `h.name`, `h.sub`, `h.c1`, `h.c2`,
+  `h.c3`; list `rows` (kind `row`): `sel`, `name`, `sub`, `c1`, `c2`, `c3`, `bar`
+  (0-1000, empty: none), `st` (`ok`, `warn`, `bad`, `busy` = waits, `run` = being scanned, `off`, empty: none),
+  `action`. The number of rows on a page is the parameter `rows`.
+- List `sections` (kind `section`): `label`, `cur`, `sel`.
+- `sig` (one tuner is shown large): `sig.tuner`, `sig.mux`, `sig.cn`, `sig.cn_u`,
+  `sig.lvl`, `sig.lvl_u`, `sig.cn_bar`, `sig.lvl_bar` (0-1000), `sig.best`,
+  `sig.need`, `sig.state`, and the boxes `scope.cn` and `scope.lvl` for the graphs.
+- `dish` (the dish is shown, in the box `sky`): `dish.at`, `dish.lon`,
+  `dish.state`, `dish.sub`, `dish.on`.
+
+Spectrum (`spectrum.json`): `title`, `state`, `run`, `run.text`, `run.sub`, `run.bar`, `note`, `msg`, `foot`, `k.red` ...
+`k.blue`, `d1`, `d2`, `d3`; `graphs` (both polarisations, in the boxes `graph.H` and
+`graph.V`) or `live` (the live view, in the box `graph.live`) with `lv.cn`,
+`lv.cn_u`, `lv.best`, `lv.level`, `lv.peak`, `lv.lock`, `lv.locked`, `lv.window`.
+
+What the code draws into a box itself (graphs, the dish) takes the skin's `colors`
+`text`, `dim`, `accent`, `good`, `weak`, `bad` and `hint`. The layouts use the styles
+`sv_*` of `classic/skin.json`; a skin that defines none of its own gets those with
+its colours and fonts.
+
 ## Trying a skin on the PC
 
 `tools/uitest` renders the UI without a TV (DEVELOPMENT.md): the commands
 `skin:<id>` and `skin:<group>=<id>` choose a skin, `size:<percent>` the size
 of the lists, `span:<hours>` the time the guide shows, `osd`, `rx`, `number`,
 `tshift`, `toast`, `error`, `buffering`, `open` (the guide), `info`, `settings`, `recs`,
-`rec`, `choice`, `radio`, `svc:<file>` show the screens, `shot`
+`rec`, `choice`, `radio`, `svc:<file>`, `server`, `dish` show the screens, `shot`
 writes a picture; `wait:<ms>` and `snap` catch a transition half way. With
 `UITEST_SIM=1` the clock is the tool's own, so two runs give the same pictures.
 `UITEST_LANG=de` shows the texts of that language.
