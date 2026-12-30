@@ -449,6 +449,31 @@ static subs_option menu_subs[SUBS_MAX];
 static int menu_variant_idx = -1;
 static int menu_nsubs, menu_naudio_shown, menu_offset_idx = -1, menu_aoff_idx = -1, menu_subs_base;
 
+/* a sound track or a subtitle is chosen: in the yellow selection, or on a phone (kodi.c) */
+static void choose_audio(const player_track *all, int n, int i, int cur) {
+    const player_track *t = &all[i];
+    char label[96];
+    track_label(all, n, i, label, sizeof(label));
+    osd_message(label, 3000, 0);
+    if (i == cur) return;
+    if (recplay_active()) { /* recording: only for this playback */
+        recplay_select_audio(t->pid);
+        return;
+    }
+    mt_log("[app] audio track %s (PID %d) for channel %d", label, t->pid, app.channel);
+    if (t->http) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "%s\n%s", label, _("Without timeshift, teletext, subtitles and HbbTV"));
+        osd_message(msg, 5000, 0);
+    }
+    live_audio(t);
+}
+
+static void choose_subs(const subs_option *o) { /* NULL = off */
+    subs_choose(o ? o->id : NULL);
+    osd_message(o ? o->label : _("Subtitles off"), 3000, 0);
+}
+
 static void on_audio_pick(void *user, int i) {
     (void) user;
     if (i == menu_offset_idx) {
@@ -466,32 +491,11 @@ static void on_audio_pick(void *user, int i) {
     }
     if (i >= menu_subs_base) { /* subtitles */
         int k = i - menu_subs_base;
-        if (k == 0) {
-            subs_choose(NULL);
-            osd_message(_("Subtitles off"), 3000, 0);
-        } else if (k - 1 < menu_nsubs) {
-            subs_choose(menu_subs[k - 1].id);
-            osd_message(menu_subs[k - 1].label, 3000, 0);
-        }
+        if (k == 0) choose_subs(NULL);
+        else if (k - 1 < menu_nsubs) choose_subs(&menu_subs[k - 1]);
         return;
     }
-    if (i < 0 || i >= app.menu_ntracks) return;
-    const player_track *t = &app.menu_tracks[i];
-    char label[96];
-    track_label(app.menu_tracks, app.menu_ntracks, i, label, sizeof(label));
-    osd_message(label, 3000, 0);
-    if (i == app.menu_cur) return;
-    if (recplay_active()) { /* recording: only for this playback */
-        recplay_select_audio(t->pid);
-        return;
-    }
-    mt_log("[app] audio track %s (PID %d) for channel %d", label, t->pid, app.channel);
-    if (t->http) {
-        char msg[256];
-        snprintf(msg, sizeof(msg), "%s\n%s", label, _("Without timeshift, teletext, subtitles and HbbTV"));
-        osd_message(msg, 5000, 0);
-    }
-    live_audio(t);
+    if (i >= 0 && i < app.menu_ntracks) choose_audio(app.menu_tracks, app.menu_ntracks, i, app.menu_cur);
 }
 
 /* stream info in the banner: video (codec, size and frame rate from the player)
@@ -2827,6 +2831,76 @@ static void kodi_key(int key) {
     on_key(key);
 }
 
+/* Something plays whose sound and subtitles can be chosen. Not while HbbTV has the TV picture off for a
+ * video of its own: the player still knows the tracks, and a new choice would start the picture again */
+static int kodi_can_choose(void) {
+    return !app.background && (recplay_active() || (app.url[0] && !live_held()));
+}
+
+static int kodi_tracks(int subs, kodi_track *out, int max, int *current) {
+    int n = 0;
+    *current = -1;
+    if (!kodi_can_choose()) return 0;
+    if (subs) {
+        static subs_option so[SUBS_MAX];
+        if (!recplay_active()) n = subs_options(so, SUBS_MAX, current);
+        for (int i = 0; i < n && i < max; i++) {
+            memset(&out[i], 0, sizeof(out[i]));
+            snprintf(out[i].name, sizeof(out[i].name), "%s", so[i].label);
+            snprintf(out[i].lang, sizeof(out[i].lang), "%s", so[i].lang);
+        }
+    } else {
+        player_track tr[PLAYER_MAX_TRACKS];
+        n = player_audio_tracks(app.pl, tr, PLAYER_MAX_TRACKS, current);
+        for (int i = 0; i < n && i < max; i++) {
+            memset(&out[i], 0, sizeof(out[i]));
+            track_label(tr, n, i, out[i].name, sizeof(out[i].name));
+            snprintf(out[i].lang, sizeof(out[i].lang), "%s", tr[i].lang);
+            snprintf(out[i].codec, sizeof(out[i].codec), "%s", tr[i].codec);
+            out[i].channels = tr[i].channels;
+            out[i].http = tr[i].http;
+        }
+    }
+    return n < max ? n : max;
+}
+
+static int kodi_choose(int subs, int i) {
+    if (!kodi_can_choose()) return 0;
+    int cur;
+    if (subs) {
+        static subs_option so[SUBS_MAX];
+        /* (a recording has none, and "off" would forget the choice for the channel behind it) */
+        if (recplay_active()) return i < 0;
+        int n = subs_options(so, SUBS_MAX, &cur);
+        if (i >= n) return 0;
+        choose_subs(i < 0 ? NULL : &so[i]);
+        return 1;
+    }
+    player_track tr[PLAYER_MAX_TRACKS];
+    int n = player_audio_tracks(app.pl, tr, PLAYER_MAX_TRACKS, &cur);
+    if (i < 0 || i >= n) return 0;
+    choose_audio(tr, n, i, cur);
+    return 1;
+}
+
+/* What a key from the phone does now (kodi_key), told by one key of each group */
+static int kodi_hbbtv_app(kodi_hbbtv *o) {
+    static const int one[KODI_KEY_GROUPS] = {KEY_RED, KEY_GREEN,  KEY_YELLOW, KEY_BLUE,
+                                             KEY_OK,  KEY_DIGIT0, KEY_INFO,   KEY_PLAY};
+    const char *url, *name;
+    if (app.background || !hbbweb_app(&url, &name)) return 0;
+    snprintf(o->url, sizeof(o->url), "%.*s", (int) strcspn(url, "?#"), url);
+    snprintf(o->title, sizeof(o->title), "%s", name);
+    o->page = o->tvf = 0;
+    for (int i = 0; i < KODI_KEY_GROUPS; i++) {
+        if (tvf_overlay()) o->tvf |= 1u << i;
+        else if (one[i] == KEY_RED ? hbbweb_takes_red() : hbbweb_takes(one[i])) o->page |= 1u << i;
+        /* a Red that the page does not want gives it the other keys (hbbweb_open). Once it has them, Red does nothing */
+        else if (one[i] != KEY_RED || !hbbweb_foreground()) o->tvf |= 1u << i;
+    }
+    return 1;
+}
+
 /* TV switched on (e.g. via Wake-on-LAN from Kore) and Kore asks within the
  * first KORE_RAISE_S seconds: bring TVF to the front if another app is
  * in front - once per power-on. State from the subscriptions to tvpower and
@@ -3298,7 +3372,8 @@ int main(int argc, char *argv[]) {
         snprintf(kc.user, sizeof(kc.user), "%s", tc.user);
         snprintf(kc.pass, sizeof(kc.pass), "%s", tc.pass);
         static const kodi_actions ka = {kodi_channel, kodi_live_paused, kodi_tune,    kodi_step,
-                                        kodi_stop,    kodi_key,         kodi_request, kodi_front};
+                                        kodi_stop,    kodi_key,         kodi_request, kodi_front,
+                                        kodi_tracks,  kodi_choose,      kodi_hbbtv_app};
         if (kc.http_port > 0 || kc.tcp_port > 0) {
             if (kodi_start(&kc, &ka, fetch_wake) != 0) mt_log("[app] Kodi remote (Kore) could not start");
             /* for kodi_request: watch the foreground app (and power on/off, below) */

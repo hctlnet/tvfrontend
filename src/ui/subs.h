@@ -20,6 +20,7 @@ typedef struct {
 typedef struct {
     char id[32];
     char label[96];
+    char lang[4]; /* "" = unknown */
 } subs_option;
 
 void subs_init(const subs_actions *a);
