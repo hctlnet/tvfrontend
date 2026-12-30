@@ -130,6 +130,14 @@ void osk_delete(osk *k) {
     k->text[l] = 0;
 }
 
+int osk_typed(osk *k, const char *s) {
+    if (s[0] == '\n') return OSK_DONE;
+    if (s[0] == '\b') osk_delete(k);
+    else osk_type(k, s);
+    osk_show(k);
+    return OSK_OPEN;
+}
+
 static int press(osk *k) {
     char ch[5];
     key_char(k, k->row, k->col, ch);

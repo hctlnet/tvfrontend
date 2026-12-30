@@ -41,6 +41,7 @@
 #include "osd.h"
 #include "radio.h"
 #include "saver.h"
+#include "platform.h"
 #include "player.h"
 #include "prefs.h"
 #include "recbrowser.h"
@@ -2986,7 +2987,7 @@ static void restart_self(const char *arg0, const char *arg1) {
 }
 
 int main(int argc, char *argv[]) {
-    mt_log_init("/tmp/tvf.log");
+    mt_log_init(TVF_LOG_FILE);
 
     /* launch parameters: argv[1] is JSON (with "parameters" for webOS launches) */
     cJSON *launch = cJSON_Parse(argc > 1 ? argv[1] : "{}");
@@ -3132,8 +3133,7 @@ int main(int argc, char *argv[]) {
         SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
         SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
     }
-    SDL_Window *win = SDL_CreateWindow("TVF", 0, 0, SCREEN_W, SCREEN_H,
-                                       SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN);
+    SDL_Window *win = SDL_CreateWindow("TVF", 0, 0, SCREEN_W, SCREEN_H, TVF_WINDOW_FLAGS);
     SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC)
                             : NULL;
     if (!ren) {
@@ -3147,6 +3147,7 @@ int main(int argc, char *argv[]) {
         mt_log("[app] renderer %s, window surface alpha %d bit (requested: %s)",
                SDL_GetRendererInfo(ren, &ri) == 0 ? ri.name : "?", a, want_alpha ? "8" : "default");
     }
+    if (TVF_WINDOW_READY(win, ren) != 0) return 1;
     /* Video plane: exported window, filling the screen (webOS 5+). webOS 4's
      * SDL has none - there ACB binds each pipeline to the
      * video plane. Look it up at runtime: a weak symbol
@@ -3169,7 +3170,8 @@ int main(int argc, char *argv[]) {
         }
         mt_log("[app] window ready, video window %s", wid[0] ? wid : "MISSING");
     } else {
-        mt_log("[app] window ready, video via ACB (webOS 4): %s", player_use_acb(app.pl) ? "ok" : "MISSING");
+        mt_log("[app] window ready, video %s: %s", TVF_VIDEO_PLANE ? "via ACB (webOS 4)" : "drawn into it",
+               player_use_acb(app.pl) ? "ok" : "MISSING");
     }
     player_set_window(app.pl, wid);
 
@@ -3249,7 +3251,7 @@ int main(int argc, char *argv[]) {
         static const kodi_actions ka = {kodi_channel, kodi_live_paused, kodi_tune,    kodi_step,
                                         kodi_stop,    kodi_key,         kodi_request, kodi_front,
                                         kodi_tracks,  kodi_choose,      kodi_hbbtv_app, kodi_app_key,
-                                        kodi_ttx,     kodi_ttx_key,     settings_get, kodi_set, NULL, NULL};
+                                        kodi_ttx,     kodi_ttx_key,     settings_get, kodi_set, TVF_PHONE_VOLUME};
         if (kc.http_port > 0 || kc.tcp_port > 0) {
             if (kodi_start(&kc, &ka, fetch_wake) != 0) mt_log("[app] Kodi remote (Kore) could not start");
             /* for kodi_request: watch the foreground app (and power on/off, below) */
@@ -3311,7 +3313,7 @@ int main(int argc, char *argv[]) {
         memset(&hc, 0, sizeof(hc));
         const cJSON *wb = prefs_get("web.bundle"), *eg = prefs_get("hbbtv.egress");
         web_bundle(res, cJSON_IsString(wb) ? wb->valuestring : NULL, hc.bundle, sizeof(hc.bundle));
-        snprintf(hc.data_dir, sizeof(hc.data_dir), "/media/developer/temp/com.lsd.tvf/web");
+        snprintf(hc.data_dir, sizeof(hc.data_dir), "%s/web", TVF_DATA_DIR);
         /* fixed proxy (hbbtvEgress): WebKit goes to it directly only when
          * the relay does not run; otherwise the relay decides per channel
          * (tvh tag before the setting, egress.c) */

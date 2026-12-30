@@ -863,6 +863,12 @@ void settings_return(void) {
 
 int settings_looking(void) { return looking; }
 
+int settings_type(const char *s) {
+    if (!settings_visible() || looking || editing < 0) return 0;
+    if (s) edited(osk_typed(&kb, s));
+    return 1;
+}
+
 int settings_key(int key) {
     if (!settings_visible()) return 0;
     if (looking) {
