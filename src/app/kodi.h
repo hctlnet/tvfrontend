@@ -28,6 +28,7 @@ typedef struct {
     /* what a key does if it comes now, one bit per kodi_key_group: goes to the page, or TVF acts on it */
     unsigned page, tvf;
     unsigned colors; /* the colour keys that the page takes from app_key */
+    char label[4][128]; /* what the page writes next to them, "" = unknown */
 } kodi_hbbtv;
 
 /* the teletext that is on the screen */

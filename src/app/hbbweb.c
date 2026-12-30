@@ -33,6 +33,9 @@
 #define SHORT_LIVES 3       /* this often in a row, is not started again by itself */
 #define HIDDEN_MS 1500 /* a video that is not over this long after hide() goes on */
 #define SCRIPT_MS 100 /* pages set their keyset several times in a row */
+#define LABELS_MS 1000      /* how often to look at the labels of the colour keys */
+#define LABELS_ASK_MS 10000 /* and for how long after somebody has asked for them */
+#define LABELS_LATE_MS 3000 /* without an answer the old ones are no longer true */
 #define BLANK_MS 1000 /* the page of the app that has ended is gone after this long, reported or not */
 #define LOAD_MS 30000 /* an app of which nothing is there after this long does not come any more */
 #define AIT_MS 5000   /* no AIT this long after Red: there is none (TS 102 809 repeats it every 500 ms) */
@@ -98,6 +101,14 @@ static struct {
     int focus;        /* the page has the input focus, -1 = not known */
     int pointer;      /* page is operated by pointer (keyset.supportsPointer) */
     char page[URL_MAX]; /* address of its page, once that has loaded */
+    struct {            /* the labels of its colour keys (hbbweb_labels) */
+        char text[4][128];
+        unsigned keys;       /* which ones are wanted */
+        uint32_t until;      /* somebody asks for them until then, 0 = nobody */
+        uint32_t next;       /* time of the next look */
+        uint32_t sent;       /* the page owes an answer since then, 0 = it does not */
+        int script;          /* the page has got labels.js */
+    } labels;
     double ptr_x, ptr_y; /* last pointer position in the page, < 0 unknown */
     int fresh;        /* the image is one of this app */
     int layer;        /* image is placed in the UI */
@@ -139,6 +150,7 @@ static char *g_polyfill; /* res/hbbtv/polyfill.js: OIPF replacement */
 static char *g_media_js; /* res/hbbtv/media.js */
 static char *g_drm_js;   /* res/hbbtv/drm.js */
 static char *g_ttml_js;  /* res/hbbtv/ttml.js: subtitle documents */
+static char *g_labels_js; /* res/hbbtv/labels.js: labels of the colour keys */
 static int g_drm_used;   /* page has used the DRM agent or DRM data */
 static int g_hole;       /* renderer punches the video hole itself (features: video-hole) */
 static int g_can_media;  /* renderer can do media itself (features: media, WebKit patch 0009) */
@@ -883,6 +895,64 @@ int hbbweb_app(const char **url, const char **name) {
     return 1;
 }
 
+void hbbweb_labels(unsigned keys, char out[4][128]) {
+    uint32_t now = SDL_GetTicks();
+    if (!S.labels.until) S.labels.next = now;
+    S.labels.until = (now + LABELS_ASK_MS) | 1;
+    S.labels.keys = keys;
+    for (int i = 0; i < 4; i++) snprintf(out[i], 128, "%s", keys >> i & 1 ? S.labels.text[i] : "");
+}
+
+static void labels_reset(void) { memset(&S.labels, 0, sizeof(S.labels)); }
+
+static void labels_poll(void) {
+    uint32_t now = SDL_GetTicks();
+    if (!S.labels.until) return;
+    if ((int32_t) (now - S.labels.until) >= 0) { /* what is on the screen may be another page by the next time */
+        int script = S.labels.script;
+        labels_reset();
+        S.labels.script = script;
+        return;
+    }
+    if (S.labels.sent && now - S.labels.sent > LABELS_LATE_MS) {
+        memset(S.labels.text, 0, sizeof(S.labels.text));
+        S.labels.sent = 0;
+    }
+    if (S.labels.sent || !S.labels.keys || (int32_t) (now - S.labels.next) < 0 || !g_labels_js || !S.running || !S.loaded ||
+        !webr_running())
+        return;
+    size_t n = strlen(g_labels_js) + 512;
+    char *js = malloc(n);
+    if (!js) return;
+    snprintf(js, n,
+             "%s;(function(){var t=performance.now(),l=[];try{l=window.__tvfLabels(%u)}catch(e){}"
+             "window.top.webkit.messageHandlers.tvf.postMessage({type:'hbbtv-labels',app:%d,labels:l,ms:performance.now()-t});})()",
+             S.labels.script ? "" : g_labels_js, S.labels.keys, S.app.n);
+    webr_eval(js);
+    free(js);
+    S.labels.script = 1;
+    S.labels.sent = now | 1;
+}
+
+static void labels_result(const cJSON *m) {
+    const cJSON *l = cJSON_GetObjectItemCaseSensitive(m, "labels");
+    double ms = jnum(m, "ms", 0);
+    int changed = 0;
+    if (!S.labels.sent) return;
+    S.labels.sent = 0;
+    /* at most a twentieth of the page's time */
+    S.labels.next = SDL_GetTicks() + (ms > 0 && ms < 1000 ? LABELS_MS > ms * 20 ? LABELS_MS : (uint32_t) (ms * 20) : LABELS_MS * 20);
+    for (int i = 0; i < 4; i++) {
+        const cJSON *t = cJSON_GetArrayItem(l, i);
+        const char *s = cJSON_IsString(t) && strlen(t->valuestring) < sizeof(S.labels.text[i]) ? t->valuestring : "";
+        if (strcmp(s, S.labels.text[i])) changed = 1;
+        snprintf(S.labels.text[i], sizeof(S.labels.text[i]), "%s", s);
+    }
+    if (changed)
+        mt_log("[hbbweb] labels of the colour keys: '%s', '%s', '%s', '%s' (%.0f ms)", S.labels.text[0], S.labels.text[1],
+               S.labels.text[2], S.labels.text[3], ms);
+}
+
 int hbbweb_takes_color(int key) {
     if (key == KEY_RED) return hbbweb_takes_red();
     return S.running && S.loaded && S.app.shown && !V.moved && hbbweb_visible() && wants(dom_code(key));
@@ -1245,11 +1315,14 @@ static void on_msg(const cJSON *m) {
         S.bc_wait = 0;
         volume(100); /* its video/broadcast objects are new */
         new_lists();
+        labels_reset();
     } else if (!strcmp(type, "hbbtv-loaded")) {
         S.loaded = 1;
         S.pointer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "pointer"));
         mt_log("[hbbweb] page with OIPF replacement %s, keyset %s0x%X", jstr(m, "url") ? jstr(m, "url") : "",
                S.app.keyset_set ? "" : "(default) ", keyset());
+    } else if (!strcmp(type, "hbbtv-labels")) {
+        labels_result(m);
     } else if (!strcmp(type, "hbbtv-pointer")) {
         S.pointer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "on"));
         mt_log("[hbbweb] pointer control %s", S.pointer ? "on" : "off");
@@ -1335,6 +1408,7 @@ void hbbweb_init(const hbbweb_cfg *c, const hbbweb_actions *a, void (*wake)(void
     g_drm_js = load_text(cfg.drm_js);
     if (!g_drm_js) mt_log("[hbbweb] %s missing - no DRM agent", cfg.drm_js);
     g_ttml_js = load_text(cfg.ttml_js);
+    g_labels_js = load_text(cfg.labels_js);
     g_polyfill = load_text(cfg.polyfill);
     if (!g_polyfill) mt_log("[hbbweb] %s missing - no OIPF replacement", cfg.polyfill);
     /* Renderer capabilities, one per line in <bundle>/features:
@@ -1436,5 +1510,6 @@ void hbbweb_poll(void) {
         S.bc_wait = 0;
         webr_eval("window.__tvfBC&&__tvfBC()");
     }
+    labels_poll();
     if (S.script_at && S.running && (int32_t) (SDL_GetTicks() - S.script_at) >= 0) set_user_script();
 }
