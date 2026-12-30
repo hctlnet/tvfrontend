@@ -9,7 +9,7 @@
 
 #include "skin.h"
 
-/* reception, preformatted (main.c) */
+/* reception, preformatted (reception.c) */
 typedef struct {
     char provider[64];
     int level;            /* quality: 0 unknown, 1 good, 2 weak, 3 bad/none */
