@@ -27,6 +27,7 @@ typedef struct {
     char title[96]; /* "" = unknown */
     /* what a key does if it comes now, one bit per kodi_key_group: goes to the page, or TVF acts on it */
     unsigned page, tvf;
+    unsigned colors; /* the colour keys that the page takes from app_key */
 } kodi_hbbtv;
 
 /* the teletext that is on the screen */
@@ -62,6 +63,7 @@ typedef struct {
     int (*tracks)(int subs, kodi_track *out, int max, int *current);
     int (*choose)(int subs, int i); /* one of them, subtitles: -1 = off. 0 = there is no such */
     int (*hbbtv)(kodi_hbbtv *out);  /* 0 = no app is on the screen */
+    void (*app_key)(int key);       /* a colour key for the page of the app, never for TVF */
     int (*teletext)(kodi_teletext *out); /* 0 = it is not open */
 } kodi_actions;
 

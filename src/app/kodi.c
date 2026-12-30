@@ -1453,6 +1453,9 @@ static cJSON *tvf_state(void) {
         if (h.page >> i & 1) cJSON_AddItemToArray(page, cJSON_CreateString(names[i]));
         else if (h.tvf >> i & 1) cJSON_AddItemToArray(tvf, cJSON_CreateString(names[i]));
     }
+    cJSON *colors = cJSON_AddArrayToObject(o, "colors");
+    for (int i = KODI_RED; i <= KODI_BLUE; i++)
+        if (h.colors >> i & 1) cJSON_AddItemToArray(colors, cJSON_CreateString(names[i]));
     return r;
 }
 
@@ -1634,9 +1637,15 @@ static cJSON *input_action(const char *a) {
         act.step(a[7] == 'u' ? 1 : -1);
     }
     else if (!strncmp(a, "number", 6) && a[6] >= '0' && a[6] <= '9' && !a[7]) act.key(KEY_DIGIT0 + (a[6] - '0'));
-    else
+    else {
+        int page = !strncmp(a, "hbbtv.", 6);
         for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
-            if (!strcmp(a, map[i].name)) act.key(map[i].key);
+            if (!strcmp(a + (page ? 6 : 0), map[i].name)) {
+                int k = map[i].key;
+                if (!page) act.key(k);
+                else if (k == KEY_RED || k == KEY_GREEN || k == KEY_YELLOW || k == KEY_BLUE) act.app_key(k);
+            }
+    }
     return cJSON_CreateString("OK");
 }
 

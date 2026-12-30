@@ -2891,7 +2891,9 @@ static int kodi_hbbtv_app(kodi_hbbtv *o) {
     if (app.background || !hbbweb_app(&url, &name)) return 0;
     snprintf(o->url, sizeof(o->url), "%.*s", (int) strcspn(url, "?#"), url);
     snprintf(o->title, sizeof(o->title), "%s", name);
-    o->page = o->tvf = 0;
+    o->page = o->tvf = o->colors = 0;
+    for (int i = KODI_RED; i <= KODI_BLUE; i++)
+        if (!tvf_overlay() && hbbweb_takes_color(one[i])) o->colors |= 1u << i;
     for (int i = 0; i < KODI_KEY_GROUPS; i++) {
         if (tvf_overlay()) o->tvf |= 1u << i;
         else if (one[i] == KEY_RED ? hbbweb_takes_red() : hbbweb_takes(one[i])) o->page |= 1u << i;
@@ -2899,6 +2901,14 @@ static int kodi_hbbtv_app(kodi_hbbtv *o) {
         else if (one[i] != KEY_RED || !hbbweb_foreground()) o->tvf |= 1u << i;
     }
     return 1;
+}
+
+static void kodi_app_key(int key) {
+    if (app.background) return;
+    saver_wake();
+    int went = !tvf_overlay() && hbbweb_color(key);
+    mt_log("[app] key %s for HbbTV (Kore)%s", key_name(key), went ? "" : ": the page does not take it now");
+    if (went) osd_hide();
 }
 
 static int kodi_ttx(kodi_teletext *o) {
@@ -3384,7 +3394,8 @@ int main(int argc, char *argv[]) {
         snprintf(kc.pass, sizeof(kc.pass), "%s", tc.pass);
         static const kodi_actions ka = {kodi_channel, kodi_live_paused, kodi_tune,    kodi_step,
                                         kodi_stop,    kodi_key,         kodi_request, kodi_front,
-                                        kodi_tracks,  kodi_choose,      kodi_hbbtv_app, kodi_ttx};
+                                        kodi_tracks,  kodi_choose,      kodi_hbbtv_app, kodi_app_key,
+                                        kodi_ttx};
         if (kc.http_port > 0 || kc.tcp_port > 0) {
             if (kodi_start(&kc, &ka, fetch_wake) != 0) mt_log("[app] Kodi remote (Kore) could not start");
             /* for kodi_request: watch the foreground app (and power on/off, below) */
