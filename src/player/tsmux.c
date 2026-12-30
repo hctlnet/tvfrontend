@@ -82,7 +82,8 @@ static void tables(tsmux *m) {
     section(m, 0, CC_PAT, s, 12);
     uint8_t t[184] = {0x02, 0, 0, 0, 1, 0xc1, 0, 0, 0xe0 | PID_CLOCK >> 8, PID_CLOCK & 255, 0xf0, 0};
     size_t n = 12;
-    n += es_entry(t + n, m->video == ES_MPEG2V ? 0x02 : m->video == ES_HEVC ? 0x24 : 0x1b, PID_VIDEO, 0);
+    if (m->video != ES_NONE) /* (a player waits for every stream that is named here) */
+        n += es_entry(t + n, m->video == ES_MPEG2V ? 0x02 : m->video == ES_HEVC ? 0x24 : 0x1b, PID_VIDEO, 0);
     switch (m->audio) {
     case ES_MPA: n += es_entry(t + n, 0x04, PID_AUDIO, 0); break;
     case ES_AAC_ADTS: n += es_entry(t + n, 0x0f, PID_AUDIO, 0); break;
@@ -131,6 +132,14 @@ static void clock_to(tsmux *m, int video, int64_t pts90) {
     clock_packet(m);
 }
 
+/* In a transport stream every H.264 picture has to begin with an access unit delimiter: a player may tell the pictures
+ * apart by it (ISO/IEC 13818-1, 2.14.1) */
+static int delimited(const uint8_t *d, size_t n) {
+    size_t i = 0;
+    while (i < n && !d[i]) i++;
+    return i >= 2 && i + 1 < n && d[i] == 1 && (d[i + 1] & 31) == 9;
+}
+
 const uint8_t *tsmux_pes(tsmux *m, int video, const uint8_t *data, size_t len, int64_t pts90, size_t *out) {
     size_t need = (len / 184 + 6) * 188;
     if (need > m->cap) {
@@ -143,8 +152,9 @@ const uint8_t *tsmux_pes(tsmux *m, int video, const uint8_t *data, size_t len, i
     clock_to(m, video, pts90);
 
     int mpeg_audio = m->audio == ES_MPA || m->audio == ES_AAC_ADTS || m->audio == ES_AAC_LATM;
-    uint8_t h[14] = {0, 0, 1, (uint8_t) (video ? 0xe0 : mpeg_audio ? 0xc0 : 0xbd)};
-    size_t pl = len + 8;
+    /* the header, and a delimiter where there is none */
+    uint8_t h[20] = {0, 0, 1, (uint8_t) (video ? 0xe0 : mpeg_audio ? 0xc0 : 0xbd), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 9, 0xf0};
+    size_t hl = video && m->video == ES_H264 && !delimited(data, len) ? 20 : 14, pl = len + hl - 6;
     if (pl > 65535) pl = 0; /* (video only: open length) */
     int64_t t = pts90 & ((1LL << 33) - 1);
     h[4] = (uint8_t) (pl >> 8);
@@ -158,7 +168,7 @@ const uint8_t *tsmux_pes(tsmux *m, int video, const uint8_t *data, size_t len, i
     h[12] = (uint8_t) (t >> 7);
     h[13] = (uint8_t) (0x01 | (t << 1 & 0xfe));
 
-    size_t hl = sizeof(h), left = hl + len;
+    size_t left = hl + len;
     for (int first = 1; left; first = 0) {
         size_t n = left < 184 ? left : 184, fill = 184 - n;
         uint8_t *p = packet(m, video ? PID_VIDEO : PID_AUDIO, first, video ? CC_VIDEO : CC_AUDIO, 1, fill > 0);
