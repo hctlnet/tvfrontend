@@ -116,6 +116,8 @@ static void current(const char *key, char *out, size_t n) {
     out[0] = 0;
     for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++)
         if (!strcmp(v[i][0], key)) snprintf(out, n, "%s", v[i][1]);
+    const cJSON *p = getenv("UITEST_PREFS") ? prefs_get(key) : NULL; /* what was stored */
+    if (cJSON_IsString(p)) snprintf(out, n, "%s", p->valuestring);
 }
 
 static void pump(int ms) {
@@ -365,6 +367,18 @@ int main(int argc, char **argv) {
             dish_overlay(DISH_LIVE, 1);
         } else if (!strcmp(s, "settings")) {
             settings_open();
+        } else if (!strncmp(s, "getset", 6)) { /* the settings as a remote gets them; "getset:de": in that language */
+            cJSON *g = settings_get(s[6] == ':' ? s + 7 : NULL);
+            char *t = cJSON_PrintUnformatted(g);
+            printf("-> settings %s\n", t);
+            free(t);
+            cJSON_Delete(g);
+        } else if (!strncmp(s, "set:", 4)) { /* set:{"ui.skin":"glass"}: store some as a remote does */
+            char err[120] = "";
+            cJSON *v = cJSON_Parse(s + 4);
+            int r = settings_set(v, err, sizeof(err));
+            printf("-> set %d restart %d %s\n", r, settings_restart_due(), err);
+            cJSON_Delete(v);
         } else if (!strncmp(s, "info", 4)) { /* "info"; "infolong": texts of some length (image and logo from $UITEST_IMAGE, $UITEST_LOGO) */
             /* info window with reception rows (example values) */
             info_data d;

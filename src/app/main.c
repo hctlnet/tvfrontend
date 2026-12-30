@@ -94,6 +94,7 @@
 #define COLOR_LONG_MS 600     /* colour key held this long with HbbTV open: TVF instead of the app */
 #define OK_LONG_MS 600        /* OK held this long in the live picture: info window for the event */
 #define CLICK_DEDUP_MS 150
+#define RESTART_MS 500 /* after the settings came from a remote */
 #define WEB_REPEAT_MS 150 /* a held arrow key, for an HbbTV page */
 #define OSD_ZAP_MS 6000
 /* the page's stop() takes effect this late: Anixe calls stop() and
@@ -161,6 +162,7 @@ typedef struct {
 static app_state app;
 static volatile sig_atomic_t g_quit;
 static int g_restart; /* settings saved: restart after cleaning up */
+static uint32_t g_restart_at; /* restart then, once the remote has got its answer (0 = not) */
 /* key layout "HbbTV first" (keys.layout = hbbtv): the channel's HbbTV app gets the
  * keys that it asks for as soon as it is visible, short colour keys belong to it, long ones
  * to TVF. With "Standard" that is so after Red. The settings are Red long without HbbTV in
@@ -2995,6 +2997,14 @@ static void bring_to_front(const char *why) {
     luna_call("luna://com.webos.applicationManager/launch", "{\"id\":\"com.lsd.tvf\"}", NULL, NULL);
 }
 
+static int kodi_set(const cJSON *values, int restart, char *err, size_t n) {
+    if (settings_set(values, err, n) < 0) return -1;
+    if (!settings_restart_due()) return KODI_RESTART_NO;
+    if (!restart || app.background) return KODI_RESTART_DUE; /* (in the background it would come to the front) */
+    g_restart_at = (SDL_GetTicks() + RESTART_MS) | 1;
+    return KODI_RESTART_NOW;
+}
+
 static void kodi_request(void) {
     pthread_mutex_lock(&g_tv.lock);
     time_t since = g_tv.on_at ? time(NULL) - g_tv.on_at : -1;
@@ -3410,7 +3420,7 @@ int main(int argc, char *argv[]) {
         static const kodi_actions ka = {kodi_channel, kodi_live_paused, kodi_tune,    kodi_step,
                                         kodi_stop,    kodi_key,         kodi_request, kodi_front,
                                         kodi_tracks,  kodi_choose,      kodi_hbbtv_app, kodi_app_key,
-                                        kodi_ttx,     kodi_ttx_key};
+                                        kodi_ttx,     kodi_ttx_key,     settings_get, kodi_set};
         if (kc.http_port > 0 || kc.tcp_port > 0) {
             if (kodi_start(&kc, &ka, fetch_wake) != 0) mt_log("[app] Kodi remote (Kore) could not start");
             /* for kodi_request: watch the foreground app (and power on/off, below) */
@@ -3616,6 +3626,10 @@ int main(int argc, char *argv[]) {
         tvsrc_poll();
         if (g_finding) found_servers();
         kodi_poll();
+        if (g_restart_at && (int32_t) (SDL_GetTicks() - g_restart_at) >= 0) {
+            g_restart_at = 0;
+            if (!app.background) settings_restart();
+        }
         if (app.ok_pending && SDL_GetTicks() - app.ok_pending > CLICK_DEDUP_MS) {
             app.ok_pending = 0; /* OK key without click: treat as a key */
             on_key(KEY_OK);

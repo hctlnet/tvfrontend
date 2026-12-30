@@ -41,5 +41,9 @@ char i18n_decimal(void);
 const char *tr(const char *msgid);
 
 #define _(s) tr(s)
+/* the same in another language (code as from i18n_languages; NULL, "" or an unknown one: the active one), for
+ * someone who reads it elsewhere. Main thread only; *used = the language of the text (may be NULL) */
+const char *i18n_tr_in(const char *lang, const char *msgid, const char **used);
+
 /* marks a text for the checker where it is only looked up later (tables) */
 #define N_(s) (s)

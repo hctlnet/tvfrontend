@@ -13,6 +13,10 @@
  */
 #pragma once
 
+#include "cJSON.h"
+
+#include <stddef.h>
+
 /* a sound track or a subtitle, as the yellow selection lists them */
 typedef struct {
     char name[96];
@@ -39,6 +43,9 @@ typedef struct {
         char label[128]; /* "" = unknown */
     } key[4];            /* red, green, yellow, blue */
 } kodi_teletext;
+/* do the settings that are stored need a restart of TVF: no, at its next start, it starts again now */
+enum kodi_restart { KODI_RESTART_NO, KODI_RESTART_DUE, KODI_RESTART_NOW };
+
 enum kodi_key_group {
     KODI_RED,
     KODI_GREEN,
@@ -67,6 +74,9 @@ typedef struct {
     void (*app_key)(int key);       /* a colour key for the page of the app, never for TVF */
     int (*teletext)(kodi_teletext *out); /* 0 = it is not open */
     void (*teletext_key)(void);    /* open teletext, or close it */
+    cJSON *(*settings)(const char *lang); /* the choices of the settings page (settings_get) */
+    /* store some; restart: TVF may start again for them. Returns a kodi_restart, or -1 with the reason in err */
+    int (*set)(const cJSON *values, int restart, char *err, size_t n);
 } kodi_actions;
 
 typedef struct {
