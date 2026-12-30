@@ -97,3 +97,6 @@ int kodi_start(const kodi_cfg *c, const kodi_actions *a, void (*wake)(void));
 
 /* answer requests, report playback changes (main loop) */
 void kodi_poll(void);
+
+/* ends the connections and gives the ports back, for a new start in the same process */
+void kodi_quit(void);

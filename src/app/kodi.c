@@ -8,6 +8,7 @@
 #include "log.h"
 #include "md5.h"
 #include "mdns.h"
+#include "platform.h"
 #include "prefs.h"
 #include "recplay.h"
 #include "tvrec.h"
@@ -16,9 +17,11 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifndef TVF_OWN_ADDRESS
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netpacket/packet.h>
+#endif
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -128,17 +131,20 @@ static int job(uint32_t cid, int tcp, int ro, char *text) {
     return 1;
 }
 
+static void wake_net(void) {
+    if (wake_pipe[1] < 0) return;
+    char b = 1;
+    ssize_t r = write(wake_pipe[1], &b, 1);
+    (void) r;
+}
+
 static void reply(uint32_t cid, int tcp, char *text) {
     size_t n = text ? strlen(text) : 0;
     pthread_mutex_lock(&qmu);
     n_replies += n;
     pthread_mutex_unlock(&qmu);
     if (!push(&replies, &replies_tail, cid, tcp, 0, text)) replies_taken(n);
-    if (wake_pipe[1] >= 0) {
-        char b = 1;
-        ssize_t r = write(wake_pipe[1], &b, 1);
-        (void) r;
-    }
+    wake_net();
 }
 
 static kodi_cfg cfg;
@@ -221,6 +227,9 @@ static void trusted_save(void) {
 }
 static char own_ip[32], own_mac[32]; /* towards tvh; MAC for Wake-on-LAN */
 
+#ifdef TVF_OWN_ADDRESS
+static void find_self(void) { TVF_OWN_ADDRESS(own_ip, sizeof(own_ip), own_mac, sizeof(own_mac)); }
+#else
 /* own address (UDP connect sends nothing) and the MAC of this interface */
 static void find_self(void) {
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -251,6 +260,7 @@ static void find_self(void) {
     }
     freeifaddrs(ifs);
 }
+#endif
 
 /* ======================== Network thread ======================== */
 
@@ -271,6 +281,7 @@ static client clients[MAX_CLIENTS];
 static int lfd_http = -1, lfd_tcp = -1;
 static uint32_t next_cid = 1;
 static volatile int image_threads;
+static volatile int quit;
 
 static int listen_on(int port) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
@@ -517,8 +528,6 @@ static int http_request_done(client *c, const char *method, char *target, const 
             snprintf(j->path, sizeof(j->path), "%s", target + 7);
             char *qm = strchr(j->path, '?');
             if (qm) *qm = 0;
-            int fl = fcntl(j->fd, F_GETFL);
-            fcntl(j->fd, F_SETFL, fl & ~O_NONBLOCK);
             struct timeval tv = {10, 0};
             setsockopt(j->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
             pthread_attr_t at;
@@ -700,7 +709,7 @@ static void accept_on(int lfd, int tcp) {
         struct sockaddr_in peer;
         socklen_t pl = sizeof(peer);
         memset(&peer, 0, sizeof(peer));
-        int fd = accept4(lfd, (struct sockaddr *) &peer, &pl, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        int fd = accept4(lfd, (struct sockaddr *) &peer, &pl, SOCK_CLOEXEC); /* it blocks: image_thread */
         if (fd < 0) return;
         /* TCP has no login (as with Kodi): only addresses that have logged in via HTTP */
         if (tcp && auth_token[0] && !is_trusted(peer.sin_addr.s_addr)) {
@@ -755,6 +764,12 @@ static void *net_main(void *arg) {
             mt_log("[kodi] poll: %s", strerror(errno));
             return NULL;
         }
+        if (__atomic_load_n(&quit, __ATOMIC_RELAXED)) {
+            if (lfd_http >= 0) close(lfd_http);
+            if (lfd_tcp >= 0) close(lfd_tcp);
+            for (int i = 0; i < MAX_CLIENTS; i++) drop(&clients[i]);
+            return NULL;
+        }
         for (int k = 0; k < base; k++) {
             if (!(pf[k].revents & POLLIN)) continue;
             if (pf[k].fd == lfd_http) accept_on(lfd_http, 0);
@@ -794,7 +809,7 @@ static void *net_main(void *arg) {
                     c->in = ni;
                     c->cin = nc;
                 }
-                ssize_t r = recv(c->fd, c->in + c->nin, c->cin - c->nin - 1, 0);
+                ssize_t r = recv(c->fd, c->in + c->nin, c->cin - c->nin - 1, MSG_DONTWAIT);
                 if (r <= 0) {
                     if (r < 0 && (errno == EAGAIN || errno == EINTR)) continue;
                     if (c->tcp) mt_log("[kodi] TCP client disconnected");
@@ -814,7 +829,7 @@ static void *net_main(void *arg) {
                 if (c->fd < 0) continue;
             }
             if (c->nout > c->oout) {
-                ssize_t w = send(c->fd, c->out + c->oout, c->nout - c->oout, MSG_NOSIGNAL);
+                ssize_t w = send(c->fd, c->out + c->oout, c->nout - c->oout, MSG_NOSIGNAL | MSG_DONTWAIT);
                 if (w > 0) c->oout += (size_t) w;
                 else if (w < 0 && errno != EAGAIN && errno != EINTR) {
                     drop(c);
@@ -852,7 +867,7 @@ int kodi_start(const kodi_cfg *c, const kodi_actions *a, void (*wake)(void)) {
     if (cfg.http_port > 0) lfd_http = listen_on(cfg.http_port);
     if (cfg.tcp_port > 0) lfd_tcp = listen_on(cfg.tcp_port);
     if (lfd_http < 0 && lfd_tcp < 0) return -1;
-    if (pipe2(wake_pipe, O_NONBLOCK | O_CLOEXEC) != 0) return -1;
+    if (TVF_PIPE(wake_pipe) != 0) return -1;
     pthread_t t;
     if (pthread_create(&t, NULL, net_main, NULL) != 0) return -1;
     pthread_detach(t);
@@ -865,6 +880,11 @@ int kodi_start(const kodi_cfg *c, const kodi_actions *a, void (*wake)(void)) {
                           {"_xbmc-jsonrpc._tcp", lfd_tcp >= 0 ? cfg.tcp_port : 0}};
     if (own_ip[0]) mdns_start(cfg.name, own_ip, sv, 2);
     return 0;
+}
+
+void kodi_quit(void) {
+    __atomic_store_n(&quit, 1, __ATOMIC_RELAXED);
+    wake_net();
 }
 
 /* ======================== JSON-RPC (main thread) ======================== */
