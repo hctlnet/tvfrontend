@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- labelstest - open it in a browser: which labels res/hbbtv/labels.js finds in pages of different kinds, and where it must find none -->
+<!-- labelstest - open it in a browser: which labels res/hbbtv/labels.js finds in pages of different kinds, and where it must find none;
+     and whether it knows of what there is something to see -->
 <html><head><meta charset="utf-8"><title>labelstest</title><style>
 body{margin:0;font:16px sans-serif}#p{position:absolute;left:0;top:0;width:1280px;height:720px;overflow:hidden}#p *{white-space:nowrap}
 .b{display:inline-block;width:20px;height:12px;margin:0 6px 0 30px}.x{position:absolute}#e{position:absolute;top:740px}</style></head>
@@ -41,11 +42,43 @@ var N = [null, null, null, null], T = [
   ['a name that is not the colour', at(400, 680, box(B, 'One', 'red') + box(G, 'Two')), [null, 'Two', null, 'One']],
   ['long text', at(400, 680, box(R, 'A headline that is far longer than any label') + box(G, 'Go')), [null, 'Go', null, null]],
   ['a word that only has a colour in it', at(400, 680, '<span class="credits">Cast</span> <span class="bluetooth">Radio</span> <span class="redaktion">Editors</span>'), N]
+], SEE = [
+  ['nothing', '', false],
+  ['a text', at(400, 300, 'Accept'), true],
+  ['a text of no colour', at(400, 300, '<span style="color:transparent">Accept</span>'), false],
+  ['only blanks', at(400, 300, '&nbsp; <span> </span>'), false],
+  ['an area', at(400, 300, '<div style="width:300px;height:100px;background:rgba(0,0,0,.6)"></div>'), true],
+  ['a transparent area', at(400, 300, '<div style="width:300px;height:100px;background:rgba(0,0,0,0)"></div>'), false],
+  ['a frame around nothing', at(400, 300, '<div style="width:300px;height:100px;border:2px solid #fff"></div>'), true],
+  ['faded out', '<div style="opacity:0">' + at(400, 300, 'Accept') + '</div>', false],
+  ['not displayed', '<div style="display:none">' + at(400, 300, 'Accept') + '</div>', false],
+  ['hidden', '<div style="visibility:hidden">' + at(400, 300, 'Accept') + '</div>', false],
+  ['visible in something hidden', '<div style="visibility:hidden">' + at(400, 300, '<b style="visibility:visible">Accept</b>') + '</div>', true],
+  ['outside of the window', at(-900, 300, 'Accept') + at(400, -200, 'Accept'), false],
+  ['cut off', at(400, 300, '<div style="width:200px;height:0;overflow:hidden">Accept</div>'), false],
+  ['in something without a height', at(400, 300, '<div style="width:200px;height:0">Accept</div>'), true],
+  ['a picture', at(400, 300, '<img src="' + S + '">'), true],
+  ['an empty canvas', at(400, 300, '<canvas width="300" height="100"></canvas>'), false],
+  ['a canvas with something on it', at(400, 300, '<canvas width="300" height="100"></canvas>'), true, function (p) { p.querySelector('canvas').getContext('2d').fillRect(0, 0, 90, 90); }],
+  ['a video that does not play', at(400, 300, '<video width="300" height="100"></video>'), false],
+  ['an empty document in a frame', '<iframe style="width:900px;height:300px;border:0" srcdoc="<p></p>"></iframe>', false],
+  ['a document with a text in a frame', '<iframe style="width:900px;height:300px;border:0" srcdoc="<p>Accept</p>"></iframe>', true]
 ], i = -1, bad = 0, out = [], f;
 // labelstest.html?file takes another one, e.g. as it is in the package
 fetch(location.search.slice(1) || '../res/hbbtv/labels.js').then(function (r) { return r.text(); }).then(function (s) { (0, eval)(s); f = window.__tvfLabels; next(); });
+function see(k) {
+  if (k === SEE.length) { out.push(T.length + SEE.length + ' checks, ' + bad + ' failed'); document.getElementById('e').textContent = out.join('\n'); document.getElementById('p').innerHTML = ''; console.log(out.join('\n')); return; }
+  var p = document.getElementById('p'), t = SEE[k];
+  p.innerHTML = t[1];
+  if (t[3]) t[3](p);
+  setTimeout(function () {
+    var got = window.__tvfShows();
+    if (got !== t[2]) { bad++; out.push('FAILED ' + t[0] + '\n  got  ' + got + '\n  want ' + t[2]); }
+    see(k + 1);
+  }, 60);
+}
 function next() {
-  if (++i === T.length) { out.push(T.length + ' checks, ' + bad + ' failed'); document.getElementById('e').textContent = out.join('\n'); document.getElementById('p').innerHTML = ''; console.log(out.join('\n')); return; }
+  if (++i === T.length) return see(0);
   document.getElementById('p').innerHTML = T[i][1];
   setTimeout(function () { f(15); setTimeout(function () {
     var got = JSON.stringify(f(T[i][3] || 15)), want = JSON.stringify(T[i][2]);

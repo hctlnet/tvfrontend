@@ -298,8 +298,10 @@ a row for each region instead, where OK switches to the region and holding it re
 A phone with Kore can do the same and more (see below).
 
 The HbbTV app of a channel starts by itself, like on an HbbTV TV. With the key layout *Standard* the
-arrows, OK and Back stay with TVF until you press red; with *Key layout → HbbTV first* in the settings the
-app gets them at once. The colour keys belong to a visible app, and TVF's functions move to long presses.
+arrows, OK and Back stay with TVF until you press red, unless the app shows something that needs them, such as
+a question about cookies: then they are its own until you have answered. With *Key layout → HbbTV first* in
+the settings the app gets them whenever it asks for them. The colour keys belong to a visible app, and TVF's
+functions move to long presses.
 Radio stations carry HbbTV apps too (the ARD's their visual radio). With *Radio stations with an
 HbbTV app → Radio screen (RDS)* such an app does not start by itself: TVF's radio screen shows,
 and red opens the app.

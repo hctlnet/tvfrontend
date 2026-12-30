@@ -68,7 +68,7 @@ typedef struct {
     char media_js[600];   /* res/hbbtv/media.js: the page's <video> -> TVF (hbbmedia.c) */
     char drm_js[600];     /* res/hbbtv/drm.js: OIPF DRM agent -> LG's PlayReady (hbbdrm.c) */
     char ttml_js[600];    /* res/hbbtv/ttml.js: subtitle documents (EBU-TT-D) */
-    char labels_js[600];  /* res/hbbtv/labels.js: what the page writes next to its colour keys */
+    char labels_js[600];  /* res/hbbtv/labels.js: what there is to see of the page, the texts of its colour keys */
     char media_sock[64];  /* media server for WebKit's player (webmedia.c); "" = it does not run */
     hbbweb_player player;
     int uhd;              /* UHD panel (HEVC up to 2160p): the capabilities name the HEVC
@@ -81,7 +81,8 @@ void hbbweb_init(const hbbweb_cfg *cfg, const hbbweb_actions *a, void (*wake)(vo
  * per app, hbbtv.c) or NULL. The running app goes on if it is one of the new service, too */
 void hbbweb_service(int channel, const char *name, const char *rewrites);
 
-/* Key layout "HbbTV first": the app has its keys as soon as it is visible, not only after Red */
+/* Key layout "HbbTV first": the app has its keys as soon as it is visible, not only after Red or while it shows
+ * something that needs the arrows and OK, such as a question about cookies */
 void hbbweb_set_keys_first(int on);
 
 /* Red, unless hbbweb_key has already passed it on: to the running app, or start one.

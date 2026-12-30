@@ -199,7 +199,12 @@ change, visible as soon as it calls `show()`. What differs is who gets the arrow
 
 * *Standard*: they stay with TVF until red opens the app. From then on every key goes to the app that
   its keyset asks for, and the others go to TVF. When the app is closed or hides itself, all of them
-  belong to TVF again.
+  belong to TVF again. Before red it gets the arrows, OK and Back only while its keyset asks for them *and*
+  there is something of it to see: this is how a question about cookies can be answered at once. The hints
+  for red ask for the colour keys only, and there are apps that ask for the arrows with nothing on the screen,
+  so TVF looks at the page every 0.4 s (`__tvfShows` in `res/hbbtv/labels.js`). With the first of these keys
+  the viewer is in the app as after red, but only for as long as this lasts, and the digits stay with TVF.
+  While TVF's banner covers the page, OK and Back only close the banner.
 * *HbbTV first*: the app gets the keys of its keyset at once, as on an HbbTV TV.
 
 Red always goes to the app first. If it is pressed before the autostart app has loaded, the app gets it
@@ -339,7 +344,7 @@ kept), closing the page or Cancel discards.
 |---|---|---|
 | Language | Automatic (TV) | every `res/lang/*.json` plus English |
 | Skin, Skin of the banner | Classic, As the others | look and layout of the screens (`res/skins`, see [SKINS.md](SKINS.md)); take effect without the restart |
-| Key layout | Standard | HbbTV starts by itself in both. Standard: arrows, OK and Back only after red; HbbTV first: at once (see "Keys") |
+| Key layout | Standard | HbbTV starts by itself in both. Standard: arrows, OK and Back after red, or while the app shows something that needs them; HbbTV first: at once (see "Keys") |
 | On-screen keyboard | Automatic (TV) | QWERTY, QWERTZ or AZERTY; automatic: the TV's own keyboard in its menu language, else its first one (webOS `localeInfo.keyboards`), and the language of TVF if the TV tells none |
 | Search for servers | – | OK: mDNS query for `_htsp._tcp` (tvh's Avahi announcement, `mdns.c`), 1.5 s; left/right picks a server found and fills address and ports |
 | TVheadend server address, HTTP/HTSP port | – (build option `TVF_DEFAULT_TVH_HOST`), 9981, 9982 | without an address TVF searches at the start: exactly one server is taken (restart), else the page opens |
@@ -847,7 +852,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `tools/rdstest.c` | Check the RDS part on a PC: label, TP/TA and slides of the RDS streams of a TS file |
 | `tools/tatest.c` | Check when a traffic announcement switches the station and back (`src/app/ta.c`) |
 | `tools/relaytest.c` | Check on a PC what the relay hands out, to whom, and where an answer ends (`src/net/relay.c`) |
-| `tools/labelstest.html` | Check in a browser which labels of colour keys `res/hbbtv/labels.js` finds in a page (serve the repository over HTTP) |
+| `tools/labelstest.html` | Check in a browser which labels of colour keys `res/hbbtv/labels.js` finds in a page, and whether it knows of what there is something to see (serve the repository over HTTP) |
 | `tools/ttxtest.c` | Check on a PC what the coloured keys of teletext are called (`src/core/ttxdec.c`) |
 | `tools/koditest.c` | Check on a PC the sound tracks, the subtitles and `TVF.GetState` over the Kodi interface (`src/app/kodi.c`) |
 | `tools/mpdtimetest.c` | Check on a PC which DASH manifests get a start time (`src/net/mpdtime.c`) |

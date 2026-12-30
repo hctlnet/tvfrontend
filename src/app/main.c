@@ -1492,7 +1492,9 @@ static void on_key(int key) {
         settings_key(key);
         return;
     }
-    if (!app.key_to_tvf && !tvf_overlay() && hbbweb_key(key)) return;
+    /* a channel number that is being typed has OK and Back, too */
+    int typing = app.digits[0] && (key == KEY_OK || key == KEY_BACK);
+    if (!app.key_to_tvf && !tvf_overlay() && !typing && hbbweb_key(key)) return;
     if (subs_adjusting() && subs_adjust_key(key)) return;
     if (aoff_adjusting && aoff_key(key)) return;
     if (choice_visible() && choice_key(key)) return;

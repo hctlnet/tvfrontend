@@ -1,4 +1,73 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// What there is to see of the page, for src/app/hbbweb.c.
+// window.__tvfShows() -> whether there is anything at all. An app that asks for the arrows, OK and Back before the
+// viewer has opened it with Red gets them only then. Empty and transparent elements do not count, nor does what lies
+// outside of the window. A frame of another origin counts, as nobody can look into it.
+window.__tvfShows = (function () {
+  'use strict';
+  var FAINT = 0.1, MIN = 4;   // less than that nobody sees
+
+  function solid(color) {
+    var m = /rgba?\([\d.]+, [\d.]+, [\d.]+(?:, ([\d.]+))?\)/.exec(color);
+    return !m || m[1] === undefined || +m[1] >= FAINT;
+  }
+  function cut(a, b) { return {l: Math.max(a.l, b.l), t: Math.max(a.t, b.t), r: Math.min(a.r, b.r), b: Math.min(a.b, b.b)}; }
+  function open(a) { return a.r - a.l >= MIN && a.b - a.t >= MIN; }
+  function drawn(canvas) {   // is there anything on it?
+    var c = document.createElement('canvas'), x = c.getContext('2d');
+    c.width = 64;
+    c.height = 36;
+    try {
+      x.drawImage(canvas, 0, 0, 64, 36);
+      for (var d = x.getImageData(0, 0, 64, 36).data, i = 3; i < d.length; i += 4) if (d[i] > 25) return true;
+      return false;
+    } catch (e) { return !!(canvas.width && canvas.height); /* tainted */ }
+  }
+  function text(node, clip, dx, dy) {
+    if (!/\S/.test(node.nodeValue)) return false;
+    var r = node.ownerDocument.createRange();
+    r.selectNodeContents(node);
+    for (var i = 0, l = r.getClientRects(); i < l.length; i++)
+      if (open(cut(clip, {l: l[i].left + dx, t: l[i].top + dy, r: l[i].right + dx, b: l[i].bottom + dy}))) return true;
+    return false;
+  }
+  // el or something in it, within clip; dx, dy = place of its document in the window
+  function look(el, clip, dx, dy) {
+    var cs = getComputedStyle(el);
+    if (cs.display === 'none' || +cs.opacity < FAINT) return false;
+    var q = el.getBoundingClientRect(), tag = el.tagName.toUpperCase();
+    var box = cut(clip, {l: q.left + dx, t: q.top + dy, r: q.right + dx, b: q.bottom + dy});
+    if (cs.visibility === 'visible') {
+      if (open(box)) {
+        if (cs.backgroundColor !== 'transparent' && solid(cs.backgroundColor)) return true;
+        if (cs.backgroundImage !== 'none') return true;
+        if (['Top', 'Right', 'Bottom', 'Left'].some(function (s) { return parseFloat(cs['border' + s + 'Width']) >= 1 && cs['border' + s + 'Style'] !== 'none' && solid(cs['border' + s + 'Color']); })) return true;
+        if (tag === 'IMG' && el.complete && el.naturalWidth > 1) return true;
+        if (tag === 'VIDEO' && el.readyState > 1 && !el.ended) return true;
+        if (tag === 'CANVAS' && drawn(el)) return true;
+        if (tag === 'SVG') return !!el.firstElementChild;
+        if (tag === 'IFRAME' || tag === 'FRAME') {
+          var doc = null;
+          try { doc = el.contentDocument; } catch (e) { /* another origin */ }
+          if (!doc) return true;
+          return !!doc.body && look(doc.body, box, q.left + dx + el.clientLeft, q.top + dy + el.clientTop);
+        }
+      }
+    }
+    if (cs.overflowX !== 'visible' && cs.overflowY !== 'visible' && tag !== 'BODY') {
+      if (!open(box)) return false;
+      clip = box;
+    }
+    if (cs.visibility === 'visible' && solid(cs.color))
+      for (var n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && text(n, clip, dx, dy)) return true;
+    for (var c = el.firstElementChild; c; c = c.nextElementSibling) if (look(c, clip, dx, dy)) return true;
+    return false;
+  }
+  return function () {
+    return !!document.body && look(document.body, {l: 0, t: 0, r: window.innerWidth, b: window.innerHeight}, 0, 0);
+  };
+})();
+
 // What the page on the screen writes next to the signs of its colour keys, for a remote that shows it on its own
 // keys: src/app/hbbweb.c runs this now and then while one asks. HbbTV knows no such labels. They are read from what
 // is visible, without rules for single broadcasters, and only if there is no doubt; otherwise there is no label.
