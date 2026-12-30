@@ -2,11 +2,14 @@
 #include "mdns.h"
 
 #include "log.h"
+#include "platform.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
+#ifndef TVF_OWN_ADDRESS
 #include <ifaddrs.h>
 #include <net/if.h>
+#endif
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -34,7 +37,11 @@
 
 static char g_inst[64], g_host[64];
 static struct in_addr g_ip;
+#ifdef TVF_OWN_ADDRESS
+static const char g_if[] = "this device";
+#else
 static char g_if[IF_NAMESIZE]; /* the interface that had this address */
+#endif
 static struct {
     char type[64]; /* "_xbmc-jsonrpc-h._tcp" */
     int port;
@@ -306,6 +313,12 @@ static void join_group(void) {
 
 /* The router may hand out another address while TVF runs: it is announced from then on. 0 = there is none now */
 static int own_address(void) {
+#ifdef TVF_OWN_ADDRESS
+    struct in_addr now;
+    char ip[32], mac[32];
+    TVF_OWN_ADDRESS(ip, sizeof(ip), mac, sizeof(mac));
+    if (inet_pton(AF_INET, ip, &now) != 1) return 1; /* (not known: as before) */
+#else
     struct ifaddrs *ifs = NULL;
     struct in_addr now = {0};
     if (getifaddrs(&ifs) != 0) return 1; /* (not known: as before) */
@@ -317,6 +330,7 @@ static int own_address(void) {
     }
     freeifaddrs(ifs);
     if (!now.s_addr) return !g_if[0];
+#endif
     if (now.s_addr != g_ip.s_addr) {
         g_ip = now;
         mt_log("[mdns] the address of %s is %s now", g_if, inet_ntoa(now));

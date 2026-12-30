@@ -43,6 +43,15 @@
 #define TVF_FULL_REMOTE 1
 #endif
 
+/* ---- network ---- */
+
+/* two descriptors: what is written to the second wakes a poll() that waits for the first along with sockets */
+#ifndef TVF_PIPE
+#define TVF_PIPE(fds) pipe2(fds, O_NONBLOCK | O_CLOEXEC)
+#endif
+/* TVF_OWN_ADDRESS(ip, size, mac, size): the address of the device in the network and that of its network card, "" =
+ * unknown. Without it, the list of the network interfaces tells (getifaddrs). */
+
 /* ---- storage ---- */
 
 /* the settings file is in this directory. It is writable for everyone, lies inside the app's jail and survives
