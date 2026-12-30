@@ -1587,6 +1587,18 @@ static int tvf_overlay(void) {
            search_visible() || epg_visible() || svclist_visible() || info_visible();
 }
 
+static void open_teletext(void) {
+    if (recplay_active() || !ttx_available() ||
+        (!strncmp(app.url, "htsp://", 7) && !sidedata_has_teletext())) {
+        /* without the one of the broadcast the digital one, an HbbTV app */
+        if (recplay_active() || !app.side_local || !hbbweb_open_teletext())
+            osd_message(livehttp_or(_("No teletext for this channel")), 3000, 0);
+    } else {
+        osd_hide();
+        ttx_open();
+    }
+}
+
 static void on_key(int key) {
     if (server_visible()) { /* (over the settings, from where it opens) */
         server_key(key);
@@ -1694,17 +1706,7 @@ static void on_key(int key) {
         epg_close();
         recbrowser_open(NULL);
         break;
-    case KEY_BLUE:
-        if (recplay_active() || !ttx_available() ||
-            (!strncmp(app.url, "htsp://", 7) && !sidedata_has_teletext())) {
-            /* without the one of the broadcast the digital one, an HbbTV app */
-            if (recplay_active() || !app.side_local || !hbbweb_open_teletext())
-                osd_message(livehttp_or(_("No teletext for this channel")), 3000, 0);
-        } else {
-            osd_hide();
-            ttx_open();
-        }
-        break;
+    case KEY_BLUE: open_teletext(); break;
     case KEY_RECORD:
         osd_hide();
         if (app.svc_mode)
@@ -2911,6 +2913,18 @@ static void kodi_app_key(int key) {
     if (went) osd_hide();
 }
 
+/* Teletext from the phone, open and close: over an HbbTV app and the lists, whatever Blue means there. Not over the
+ * windows that get their keys before it (on_key) */
+static void kodi_ttx_key(void) {
+    if (app.background) return;
+    saver_wake();
+    int no = server_visible() || settings_visible() || subs_adjusting() || aoff_adjusting || choice_visible();
+    if (ttx_visible()) no = 0;
+    mt_log("[app] teletext (Kore)%s", no ? ": not now, a menu is open" : "");
+    if (ttx_visible()) ttx_close();
+    else if (!no) open_teletext();
+}
+
 static int kodi_ttx(kodi_teletext *o) {
     if (app.background || !ttx_visible()) return 0;
     snprintf(o->page, sizeof(o->page), "%s", ttx_page());
@@ -3395,7 +3409,7 @@ int main(int argc, char *argv[]) {
         static const kodi_actions ka = {kodi_channel, kodi_live_paused, kodi_tune,    kodi_step,
                                         kodi_stop,    kodi_key,         kodi_request, kodi_front,
                                         kodi_tracks,  kodi_choose,      kodi_hbbtv_app, kodi_app_key,
-                                        kodi_ttx};
+                                        kodi_ttx,     kodi_ttx_key};
         if (kc.http_port > 0 || kc.tcp_port > 0) {
             if (kodi_start(&kc, &ka, fetch_wake) != 0) mt_log("[app] Kodi remote (Kore) could not start");
             /* for kodi_request: watch the foreground app (and power on/off, below) */

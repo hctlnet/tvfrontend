@@ -65,6 +65,7 @@ typedef struct {
     int (*hbbtv)(kodi_hbbtv *out);  /* 0 = no app is on the screen */
     void (*app_key)(int key);       /* a colour key for the page of the app, never for TVF */
     int (*teletext)(kodi_teletext *out); /* 0 = it is not open */
+    void (*teletext_key)(void);    /* open teletext, or close it */
 } kodi_actions;
 
 typedef struct {

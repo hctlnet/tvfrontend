@@ -1428,6 +1428,7 @@ static cJSON *tvf_state(void) {
     static kodi_hbbtv h;
     static kodi_teletext t;
     cJSON *r = cJSON_CreateObject();
+    cJSON_AddItemToArray(cJSON_AddArrayToObject(r, "actions"), cJSON_CreateString("teletext"));
     if (act.teletext(&t)) {
         cJSON *o = cJSON_AddObjectToObject(r, "teletext");
         cJSON_AddStringToObject(o, "page", t.page);
@@ -1637,6 +1638,7 @@ static cJSON *input_action(const char *a) {
         act.step(a[7] == 'u' ? 1 : -1);
     }
     else if (!strncmp(a, "number", 6) && a[6] >= '0' && a[6] <= '9' && !a[7]) act.key(KEY_DIGIT0 + (a[6] - '0'));
+    else if (!strcmp(a, "teletext")) act.teletext_key();
     else {
         int page = !strncmp(a, "hbbtv.", 6);
         for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
