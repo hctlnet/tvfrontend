@@ -7,6 +7,7 @@
 #include "log.h"
 #include "osd.h"
 #include "osk.h"
+#include "platform.h"
 #include "prefs.h"
 #include "skin.h"
 #include "ui.h"
@@ -167,7 +168,8 @@ static void build_items(void) {
     }
     it = add_choice("ui.saver_dim", N_("Screen protection: dim after"), SD_V, SD_L, 6);
     if (it) it->native = 1;
-    it = add_choice("ui.saver_dark", N_("Screen protection: panel off after"), SK_V, SK_L, 16);
+    it = add_choice("ui.saver_dark", TVF_PANEL_OFF ? N_("Screen protection: panel off after") : N_("Screen protection: black after"),
+                    SK_V, SK_L, 16);
     if (it) it->native = 1;
     add(T_HEADER, NULL, N_("Appearance"));
     it = add_choice(SIZE_KEY, N_("Size of the lists"), SZ_V, SZ_L, 4);
@@ -191,9 +193,9 @@ static void build_items(void) {
     add(T_NUMBER, "tvh.htsp_port", N_("HTSP port"));
     add(T_TEXT, "tvh.user", N_("User"));
     add(T_PASSWORD, "tvh.pass", N_("Password"));
-    add(T_TEXT, "tvh.radio_profile", N_("Profile for radio"));
+    if (TVF_RADIO_PROFILE) add(T_TEXT, "tvh.radio_profile", N_("Profile for radio"));
     add_choice("radio.ta", N_("Traffic announcements of other stations"), TA_V, TA_L, 2);
-    add_choice("radio.ta_volume", N_("Volume of traffic announcements"), TV_V, TV_L, 6);
+    if (TVF_VOLUME) add_choice("radio.ta_volume", N_("Volume of traffic announcements"), TV_V, TV_L, 6);
     add_choice("radio.hbbtv", N_("Radio stations with an HbbTV app"), RH_V, RH_L, 2);
     if (act.reception) {
         add(T_HEADER, NULL, N_("Reception"));
@@ -203,19 +205,23 @@ static void build_items(void) {
     add(T_HEADER, NULL, N_("HbbTV"));
     add_choice("hbbtv.egress", N_("Internet access"), EG_V, EG_L, 3);
     add(T_TEXT, EGRESS_PROXY, N_("Fixed proxy"));
-    add_choice("hbbtv.ua", N_("Device identification"), UA_V, UA_L, 3);
-    add_choice("web.media", N_("Videos"), VP_V, VP_L, 3);
-    add(T_HEADER, NULL, N_("Kodi remote (Kore)"));
-    it = add(T_TEXT, "kore.name", N_("Name"));
-    if (it) it->need_value = 1;
-    it = add(T_NUMBER, "kore.http_port", N_("HTTP port"));
-    if (it) it->off_empty = 1;
-    it = add(T_NUMBER, "kore.tcp_port", N_("TCP port"));
-    if (it) it->off_empty = 1;
-    it = add(T_TEXT, "kore.user", N_("User"));
-    if (it) it->need_value = 1; /* empty = without login (entry removed) */
-    it = add(T_PASSWORD, "kore.pass", N_("Password"));
-    if (it) it->need_value = 1;
+    if (TVF_OWN_BROWSER) {
+        add_choice("hbbtv.ua", N_("Device identification"), UA_V, UA_L, 3);
+        add_choice("web.media", N_("Videos"), VP_V, VP_L, 3);
+    }
+    if (TVF_KORE) {
+        add(T_HEADER, NULL, N_("Kodi remote (Kore)"));
+        it = add(T_TEXT, "kore.name", N_("Name"));
+        if (it) it->need_value = 1;
+        it = add(T_NUMBER, "kore.http_port", N_("HTTP port"));
+        if (it) it->off_empty = 1;
+        it = add(T_NUMBER, "kore.tcp_port", N_("TCP port"));
+        if (it) it->off_empty = 1;
+        it = add(T_TEXT, "kore.user", N_("User"));
+        if (it) it->need_value = 1; /* empty = without login (entry removed) */
+        it = add(T_PASSWORD, "kore.pass", N_("Password"));
+        if (it) it->need_value = 1;
+    }
     add(T_HEADER, NULL, N_("Save"));
     add(T_SAVE, NULL, N_("Save and restart"));
     add(T_CANCEL, NULL, N_("Cancel"));
@@ -357,7 +363,9 @@ static void render(void) {
     }
     if (selectable(sel) && editing < 0 && !in_secs) skin_item_show(vs, "rows", first ? 0 : sel);
     skin_str(vs, "foot",
-             editing >= 0 ? _("Arrows choose a key  \xC2\xB7  OK type  \xC2\xB7  Digits direct  \xC2\xB7  Back cancel")
+             editing >= 0
+                 ? TVF_FULL_REMOTE ? _("Arrows choose a key  \xC2\xB7  OK type  \xC2\xB7  Digits direct  \xC2\xB7  Back cancel")
+                                   : _("Arrows choose a key  \xC2\xB7  OK type  \xC2\xB7  Back cancel")
              : in_secs    ? _("Up/down section  \xC2\xB7  OK or right into it  \xC2\xB7  Back close")
              : selectable(sel) && items[sel].look
                  ? _("Up/down select  \xC2\xB7  Left/right change  \xC2\xB7  OK choose in the guide  \xC2\xB7  Back sections")

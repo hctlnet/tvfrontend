@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * What the system TVF is built for has, for the sources that all systems share. The values here are those of webOS; the
+ * build of another system names a header of its own (TVF_PLATFORM_H) that defines what is
+ * different there.
+ *
+ * Use the switches in ordinary conditions ("if (TVF_KORE)") where that is possible: the compiler then checks the code of all
+ * systems and leaves out what does not apply.
+ */
+#pragma once
+
+#ifdef TVF_PLATFORM_H
+#include TVF_PLATFORM_H
+#endif
+
+/* ---- the settings that have an effect ---- */
+
+/* the remote for a phone (kodi.c) */
+#ifndef TVF_KORE
+#define TVF_KORE 1
+#endif
+/* TVF can change the volume of the device */
+#ifndef TVF_VOLUME
+#define TVF_VOLUME 1
+#endif
+/* radio stations can be fetched with a stream profile of their own */
+#ifndef TVF_RADIO_PROFILE
+#define TVF_RADIO_PROFILE 1
+#endif
+/* the browser for HbbTV is TVF's own: it can take the names of other devices and hand videos to the player of the TV */
+#ifndef TVF_OWN_BROWSER
+#define TVF_OWN_BROWSER 1
+#endif
+
+/* ---- the device ---- */
+
+/* the panel can be turned off; 0: the screen protection shows black */
+#ifndef TVF_PANEL_OFF
+#define TVF_PANEL_OFF 1
+#endif
+/* the usual remote has digits and coloured keys; 0: a held OK opens a menu with what they do */
+#ifndef TVF_FULL_REMOTE
+#define TVF_FULL_REMOTE 1
+#endif
+
+/* ---- storage ---- */
+
+/* the settings file is in this directory. It is writable for everyone, lies inside the app's jail and survives
+ * reinstalling. The app folder is no place for it: ares-install replaces that folder (and on some TVs the app cannot even
+ * create a file there). */
+#ifndef TVF_DATA_DIR
+#define TVF_DATA_DIR "/media/developer/temp/com.lsd.tvf"
+#endif
+/* called with the path after the settings file was written */
+#ifndef TVF_PREFS_WRITTEN
+#define TVF_PREFS_WRITTEN(path) ((void) 0)
+#endif
+
+/* ---- variables that every thread has for itself ---- */
+
+/* PER_THREAD declares a static one, MINE(name) is that of the calling thread. For a compiler without __thread the system
+ * defines TVF_THREADS (how many threads there can be) and TVF_THREAD (the number of the calling one). */
+#ifdef TVF_THREADS
+#define PER_THREAD(type, name, value) static type name[TVF_THREADS] = {[0 ... TVF_THREADS - 1] = value}
+#define MINE(name) name[TVF_THREAD]
+#else
+#define PER_THREAD(type, name, value) static __thread type name = value
+#define MINE(name) name
+#endif

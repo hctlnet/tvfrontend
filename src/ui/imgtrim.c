@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "imgtrim.h"
+#include "platform.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 /* How large the packed part of a picture may become while it is being decoded (set by load()). It
  * can unpack to a thousand times the size of the file, whatever the header says about the picture. */
-static __thread size_t t_unpack_max;
+PER_THREAD(size_t, t_unpack_max, 0);
 
-static void *unpack_realloc(void *p, size_t n) { return n <= t_unpack_max ? realloc(p, n) : NULL; }
+static void *unpack_realloc(void *p, size_t n) { return n <= MINE(t_unpack_max) ? realloc(p, n) : NULL; }
 
 /* stb as a static copy: gcc reports unused functions only at the end of the file */
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -71,7 +72,7 @@ static uint8_t *load(const uint8_t *in, size_t len, int *w, int *h) {
     if (!img_dims(in, len, &iw, &ih) || !fits(iw, ih)) return NULL;
     /* at most 8 bytes per pixel and one more per row; an interlaced picture has more rows, and stb
      * doubles its buffer when it is too small */
-    t_unpack_max = 2 * ((size_t) iw * ih * 8 + (size_t) ih * 16) + (64 << 10);
+    MINE(t_unpack_max) = 2 * ((size_t) iw * ih * 8 + (size_t) ih * 16) + (64 << 10);
     return stbi_load_from_memory(in, (int) len, w, h, &n, 4);
 }
 

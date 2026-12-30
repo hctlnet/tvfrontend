@@ -18,6 +18,7 @@
 #include "keys.h"
 #include "log.h"
 #include "osk.h"
+#include "platform.h"
 #include "prefs.h"
 #include "recdlg.h"
 #include "skin.h"
@@ -192,7 +193,8 @@ static void render(void) {
     skin_str(vw, "foot",
              !typing     ? _("Up/down select  \xC2\xB7  Left/right page  \xC2\xB7  OK options  \xC2\xB7  Back")
              : in_recent ? _("Up/down select  \xC2\xB7  OK search  \xC2\xB7  Left keyboard  \xC2\xB7  Back close")
-                         : _("Arrows choose a key  \xC2\xB7  OK type  \xC2\xB7  Digits direct  \xC2\xB7  Back close"));
+             : TVF_FULL_REMOTE ? _("Arrows choose a key  \xC2\xB7  OK type  \xC2\xB7  Digits direct  \xC2\xB7  Back close")
+                               : _("Arrows choose a key  \xC2\xB7  OK type  \xC2\xB7  Back close"));
     render_recent();
     render_rows();
 }

@@ -220,7 +220,8 @@ The guide (`guide.json`) is one screen with two views, the channel list with
 the programme now and next and the time grid (`grid` = 1).
 
 - Values: `group` (the group of the selection), `grid`, `loading`,
-  `hint.view`, `hint.long` (texts of the key hints), `now.on`, `now.x` (the
+  `hint.view`, `hint.long` (texts of the key hints, which the skins have in a
+  layout of their own, `guide_keys.json`), `now.on`, `now.x` (the
   now line: pixels into the programme area), `popup` (the group selection is
   open), `clock`, `date`, and of the selected row `sel.num`, `sel.name`,
   `sel.logo`, `sel.has` (a programme is known), `sel.time`, `sel.progress`
@@ -261,7 +262,8 @@ Search in the guide (`search.json`): `typing` (the keyboard is shown, else what 
 found), `text` (with a mark at its end while it is typed), `all` (it looks in all the
 texts) and `in` (where it looks, as a text), `count`, `msg` (what stands there instead of
 the rows; while typing a note), `loading`, `recents` (how many of the last searches there
-are), the key hints `k.red`, `k.green`, `k.yellow`, `k.blue` (empty: none), `foot`. The
+are), the key hints `k.red`, `k.green`, `k.yellow`, `k.blue` (empty: none; in a layout of their
+own, `search_keys.json`), `foot`. The
 keyboard is the list `keyrows` as in the settings, here with seven rows. List `recent`
 (kind `word`): `label`, `sel`. List `rows` (kind `row`): `sel`, `day`, `time`, `now` (it
 runs), `num`, `name`, `logo`, `rec`, `title`, `sep1`, `sub`, `plot`, `recorded`, `series`.
