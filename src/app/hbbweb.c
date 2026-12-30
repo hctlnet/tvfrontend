@@ -915,7 +915,7 @@ static void labels_poll(void) {
         S.labels.script = script;
         return;
     }
-    if (S.labels.sent && now - S.labels.sent > LABELS_LATE_MS) {
+    if (S.labels.sent && (int32_t) (now - S.labels.sent) > LABELS_LATE_MS) {
         memset(S.labels.text, 0, sizeof(S.labels.text));
         S.labels.sent = 0;
     }
