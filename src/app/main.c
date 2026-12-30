@@ -46,6 +46,7 @@
 #include "recbrowser.h"
 #include "relay.h"
 #include "recdlg.h"
+#include "reception.h"
 #include "recplay.h"
 #include "skin.h"
 #include "settings.h"
@@ -54,7 +55,7 @@
 #include "subs.h"
 #include "sidedata.h"
 #include "pmtinfo.h"
-#include "ta.h"
+#include "taswitch.h"
 #include "tshift.h"
 #include "ttx.h"
 #include "info.h"
@@ -136,7 +137,6 @@ typedef struct {
     int retries;
     char chname[64];      /* name of the current channel (for hints) */
     char variant[64];     /* regional variant chosen for it, "" = the default or none */
-    int variant_told;     /* tvh sends another one: said so */
     char icon[512];       /* logo URL of the current channel (info window) */
     char retry_text[160]; /* own hint for the retry, "" = none */
     int stalled;          /* retry because of a frozen picture (data kept coming) */
@@ -605,8 +605,6 @@ static void open_audio_menu(void) {
 
 /* ---------------- Hint while the live stream is not running ---------------- */
 
-static int rx_build(const tvhstat_info *i, osd_rx *out);
-static void noacc_detail(const tvhstat_info *i, char *out, size_t n);
 #define NOACC_HINT_MS 2000 /* "No access" this long without a picture: hint that decryption fails */
 
 /* remove our own hint; another message that replaced it stays */
@@ -643,7 +641,7 @@ static void retry_status(const player_status *rs, uint32_t nowt) {
     noacc = noacc && nowt - noacc_at >= NOACC_HINT_MS;
     if (noacc) {
         char d[sizeof(msg) / 2];
-        noacc_detail(&na, d, sizeof(d));
+        reception_no_access(app.channel, &na, d, sizeof(d));
         int left = app.retry_at ? ((int32_t) (app.retry_at - nowt) + 999) / 1000 : 0;
         if (app.retry_at && left < 1) left = 1;
         if (app.retry_at)
@@ -740,42 +738,16 @@ static void radio_update(void) {
  * 2.12 for DAB). With "radio.ta" = switch TVF plays the channel of that one
  * (tvh fork: the service ids of the channels) for it, and the first one
  * again when its own TA went off - or did not come on within TA_WAIT_MS
- * (ta.c). Another channel tuned meanwhile ends it without going back. The
- * previous channel stays what it was. */
+ * (taswitch.c, ta.c). Another channel tuned meanwhile ends it without going
+ * back. The previous channel stays what it was. */
 static int g_ta_switch;
-static ta_state ta;
 
 static void ta_update(void) {
     if (!g_ta_switch) return;
-    ta_input in = {.now = SDL_GetTicks(), .channel = app.channel};
-    in.recording = recplay_active();
-    in.live = app.url[0] && !app.background;
-    in.radio = tvsrc_channel_radio(app.channel);
-    in.paused = player_paused(app.pl);
-    in.shifted = tshift_active();
-    in.hbbtv = app.hbbtv_live_off || hbbweb_foreground();
-    in.ta = sidedata_traffic() & 1;
-    in.other_pi = sidedata_other_traffic();
-    in.other_channel = in.other_pi ? tvsrc_channel_by_sid(in.other_pi) : 0;
-    switch (ta_tick(&ta, &in)) {
-    case TA_GO: {
-        char name[128] = "", msg[256];
-        tvsrc_channel_meta(ta.to, name, sizeof(name), NULL, 0);
-        mt_log("[app] traffic announcement at PI %04X: switching from %d to %d %s", ta.pi, ta.from, ta.to, name);
-        snprintf(msg, sizeof(msg), _("Traffic announcement on %s"), name);
-        osd_message(msg, 4000, 0);
-        tvsrc_tune_keep_last(ta.to);
-        break;
-    }
-    case TA_BACK:
-        mt_log("[app] traffic announcement on %d %s: back to %d", app.channel, ta.seen ? "over" : "not seen", ta.from);
-        tvsrc_tune_keep_last(ta.from);
-        break;
-    case TA_LEFT:
-        mt_log("[app] traffic announcement: channel %d tuned meanwhile, not going back", app.channel);
-        break;
-    case TA_NONE: break;
-    }
+    taswitch_tick(&(taswitch_live){.channel = app.channel,
+                                   .on = app.url[0] && !app.background,
+                                   .paused = player_paused(app.pl),
+                                   .hbbtv = app.hbbtv_live_off || hbbweb_foreground()});
 }
 
 /* The volume of a traffic announcement ("radio.ta_volume": steps up, 0 =
@@ -821,7 +793,7 @@ static void ta_volume_update(void) {
     uint32_t now = SDL_GetTicks();
     /* (during a recording the station of before says nothing any more) */
     int on = !app.background && !recplay_active() && !live_held() &&
-             ((sidedata_traffic() & 1) || ta.to || g_ta_test);
+             ((sidedata_traffic() & 1) || taswitch_to() || g_ta_test);
     if (on) {
         tav.off_at = 0;
         if (tav.target != g_ta_steps) {
@@ -996,131 +968,6 @@ static int saver_swallow(const SDL_KeyboardEvent *k, int down) {
     return 1;
 }
 
-/* ---------------- Reception (tvh, banner below the logo) ---------------- */
-
-static void num_de(char *out, size_t n, double v) {
-    /* one decimal place, the language's decimal separator, a real minus sign */
-    char t[32];
-    snprintf(t, sizeof(t), "%.1f", v < 0 ? -v : v);
-    char *d = strchr(t, '.');
-    if (d) *d = i18n_decimal();
-    snprintf(out, n, "%s%s", v < 0 ? "\xE2\x88\x92" : "", t);
-}
-
-static float frac(double v, double lo, double hi) {
-    double f = (v - lo) / (hi - lo);
-    return (float) (f < 0 ? 0 : f > 1 ? 1 : f);
-}
-
-/* the reception of the current channel, preformatted (banner, info window); 0 = none */
-static int rx_build(const tvhstat_info *i, osd_rx *out) {
-    if (!i->channel_id || i->channel_id != tvsrc_status_channel(app.channel)) return 0;
-    osd_rx r;
-    memset(&r, 0, sizeof(r));
-    snprintf(r.provider, sizeof(r.provider), "%s", i->provider);
-    char t[40];
-    if (i->has_snr) {
-        /* bars: SNR 0..20 dB, signal -90..-30 dBm (relative values directly) */
-        if (i->snr_abs) {
-            num_de(t, sizeof(t), i->snr / 1000.0);
-            snprintf(r.snr, sizeof(r.snr), "%.16s dB", t);
-            r.snr_frac = frac(i->snr / 1000.0, 0, 20);
-        } else {
-            snprintf(r.snr, sizeof(r.snr), "%d %%", (int) (i->snr * 100 / 65535));
-            r.snr_frac = (float) i->snr / 65535;
-        }
-    }
-    if (i->has_signal) {
-        if (i->signal_abs) {
-            num_de(t, sizeof(t), i->signal / 1000.0);
-            char *c = strchr(t, i18n_decimal()); /* whole dBm are enough */
-            if (c) *c = 0;
-            snprintf(r.signal, sizeof(r.signal), "%.16s dBm", t);
-            r.signal_frac = frac(i->signal / 1000.0, -90, -30);
-        } else {
-            snprintf(r.signal, sizeof(r.signal), "%d %%", (int) (i->signal * 100 / 65535));
-            r.signal_frac = (float) i->signal / 65535;
-        }
-    }
-    if (i->status[0]) {
-        r.level = !strcmp(i->status, "GOOD") ? 1 : !strcmp(i->status, "FAINT") ? 2 : 3; /* BAD, NONE */
-    }
-    if (i->has_unc && i->unc) snprintf(r.errs, sizeof(r.errs), "UNC %u", i->unc);
-    else if (i->has_ber && i->ber) snprintf(r.errs, sizeof(r.errs), "BER %u", i->ber);
-    if (i->no_access) {
-        /* no key (tvheadend fork): the CA systems the channel offers */
-        r.ca_failed = 1;
-        snprintf(r.ca_via, sizeof(r.ca_via), "%.39s", i->ca_list);
-    } else if (i->has_descr) {
-        if (!i->caid && !i->ecmtime) {
-            r.ca_failed = 1;
-        } else {
-            char cs[sizeof(i->cardsystem)];
-            snprintf(cs, sizeof(cs), "%s", i->cardsystem[0] ? i->cardsystem : "CA");
-            if (cs[0] >= 'a' && cs[0] <= 'z') cs[0] = (char) (cs[0] - 'a' + 'A'); /* cryptoworks -> Cryptoworks */
-            snprintf(r.ca, sizeof(r.ca), "%.24s %04X", cs, i->caid);
-            snprintf(r.ca_time, sizeof(r.ca_time), "%u ms", i->ecmtime);
-            /* reader (OSCam), otherwise the path (newcamd, capmt ...) */
-            if (i->reader[0]) snprintf(r.ca_via, sizeof(r.ca_via), "%.20s", i->reader);
-            else if (i->protocol[0]) snprintf(r.ca_via, sizeof(r.ca_via), "via %.16s", i->protocol);
-        }
-    }
-    snprintf(r.error, sizeof(r.error), "%.40s", i->error);
-    *out = r;
-    return 1;
-}
-
-/* the second line of the "decryption failed" hint: CA systems and reception */
-static void noacc_detail(const tvhstat_info *i, char *out, size_t n) {
-    osd_rx r;
-    size_t o = 0;
-    out[0] = 0;
-    if (i->ca_list[0]) o += (size_t) snprintf(out + o, n - o, "%s", i->ca_list);
-    if (!rx_build(i, &r)) return;
-    if (r.signal[0] && o < n)
-        o += (size_t) snprintf(out + o, n - o, "%s%s %s", o ? " \xC2\xB7 " : "", _("Signal"), r.signal);
-    if (r.snr[0] && o < n) o += (size_t) snprintf(out + o, n - o, "%sSNR %s", o ? " \xC2\xB7 " : "", r.snr);
-    if (i->status[0] && o < n) {
-        const char *q = !strcmp(i->status, "GOOD")    ? _("Good")
-                        : !strcmp(i->status, "FAINT") ? _("Weak")
-                        : !strcmp(i->status, "BAD")   ? _("Bad")
-                                                      : _("No signal");
-        snprintf(out + o, n - o, "%s%s", o ? " \xC2\xB7 " : "", q);
-    }
-}
-
-static tvhstat_info rx_last; /* the last reception state (also for the info window) */
-
-static void show_reception(const tvhstat_info *i) {
-    osd_rx r;
-    rx_last = *i;
-    osd_set_rx(rx_build(i, &r) ? &r : NULL);
-}
-
-/* info window: reception (as in the banner, with a quality line) and DVB ids below the logo */
-static void info_rx_update(void) {
-    const tvhstat_info *i = &rx_last;
-    osd_rx r;
-    int have = rx_build(i, &r);
-    if (have) {
-        const char *q = !i->status[0]                 ? ""
-                        : !strcmp(i->status, "GOOD")  ? _("Good")
-                        : !strcmp(i->status, "FAINT") ? _("Weak")
-                        : !strcmp(i->status, "BAD")   ? _("Bad")
-                                                      : _("No signal");
-        size_t o = (size_t) snprintf(r.quality, sizeof(r.quality), "%s", q);
-        if (i->has_ber && o < sizeof(r.quality))
-            o += (size_t) snprintf(r.quality + o, sizeof(r.quality) - o, "%sBER %u", o ? " \xC2\xB7 " : "", i->ber);
-        if (i->has_unc && o < sizeof(r.quality))
-            snprintf(r.quality + o, sizeof(r.quality) - o, "%sUNC %u", o ? " \xC2\xB7 " : "", i->unc);
-    }
-    char ids[48] = "";
-    int onid, tsid, sid;
-    if (player_dvb_ids(app.pl, &onid, &tsid, &sid))
-        snprintf(ids, sizeof(ids), "%d \xC2\xB7 %d \xC2\xB7 %d", onid, tsid, sid);
-    info_set_rx(have ? &r : NULL, ids);
-}
-
 /* the audio track remembered for the channel has turned out to be only in its HTTP stream (the PMT
  * lookup of a subscription without it): go over to that */
 static void live_http_tick(void) {
@@ -1132,7 +979,7 @@ static void live_http_tick(void) {
     live_audio(&t[i]);
 }
 
-static void reception_tick(void) {
+static void reception_update(void) {
     uint32_t want = 0;
     if (!app.background && !recplay_active() && app.url[0] && !live_held()) {
         player_status st;
@@ -1141,24 +988,7 @@ static void reception_tick(void) {
         /* reception also while a scrambled channel waits for its key */
         if (!livehttp_on() && (st.first_frame || tvhstat_no_access(ch, NULL))) want = ch;
     }
-    tvhstat_watch(want);
-    tvhstat_info ti;
-    int changed = tvhstat_get(&ti);
-    if (changed) show_reception(&ti);
-    /* the region chosen cannot be had (its transponder, no free tuner): tvh sends another one */
-    if (changed && ti.variant[0] && app.variant[0] && !strcmp(ti.variant_asked, app.variant) &&
-        strcmp(ti.variant, app.variant) && !app.variant_told) {
-        char t[192];
-        snprintf(t, sizeof(t), _("%s is not available, this is %s"), app.variant, ti.variant);
-        osd_message(t, 6000, 0);
-        app.variant_told = 1;
-    }
-    /* info window: with the reception, and once a second (the DVB ids of the PMT lookup come later) */
-    static uint32_t info_at;
-    if (info_visible() && (changed || SDL_GetTicks() - info_at >= 1000)) {
-        info_at = SDL_GetTicks();
-        info_rx_update();
-    }
+    reception_tick(want, app.channel, app.variant, app.pl);
 }
 
 static void on_play(const tvsrc_play_info *p) {
@@ -1182,7 +1012,6 @@ static void on_play(const tvsrc_play_info *p) {
     /* (another region of the channel is another service, with its own app) */
     int other_service = ch != app.channel || strcmp(p->variant, app.variant) || strcmp(url, app.url);
     if (ch != app.channel) info_close(); /* was showing the old channel */
-    if (ch != app.channel || strcmp(p->variant, app.variant)) app.variant_told = 0;
     app.channel = ch;
     snprintf(app.url, sizeof(app.url), "%s", url);
     snprintf(app.chname, sizeof(app.chname), "%s", name);
@@ -1581,7 +1410,7 @@ static void open_info(void) {
     }
     osd_hide();
     info_open(&d);
-    info_rx_update();
+    reception_info(app.channel, app.pl);
 }
 
 static int tvf_overlay(void) {
@@ -3692,7 +3521,7 @@ int main(int argc, char *argv[]) {
             retry_clear(); /* recording, background, pause */
         }
         live_http_tick();
-        reception_tick();
+        reception_update();
         dish_overlay_update();
         radio_update();
         ta_update();
