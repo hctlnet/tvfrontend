@@ -78,10 +78,10 @@
 #define TVF_PHONE_VOLUME NULL, NULL
 #endif
 
-/* the browser for HbbTV (web_bundle in main.c): NULL = the package com.lsd.tvf.web next to TVF, otherwise a directory next
- * to the program */
-#ifndef TVF_WEB_DIR
-#define TVF_WEB_DIR NULL
+/* The browser for HbbTV is in the directory web next to the program (web_bundle in main.c). 1: without it, the package
+ * com.lsd.tvf.web will do, in which the browser came until TVF 1.1 */
+#ifndef TVF_WEB_PACKAGE
+#define TVF_WEB_PACKAGE 1
 #endif
 /* Who the device is for HbbTV pages (hbbtv_ua_device in main.c): NULL = the TV from LG that TVF runs on, otherwise vendor
  * and model as in "Vendor; Model" */

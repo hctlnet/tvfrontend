@@ -1,6 +1,5 @@
 build/
 pkg/
-pkg-web/
 *.ipk
 local.env
 res/hbbtv/egress.local.json

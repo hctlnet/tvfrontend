@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds (if needed) and packages the IPK: com.lsd.tvf_<version>_arm.ipk
+#   ./package.sh [BUNDLE_DIR]
+# BUNDLE_DIR: the browser for HbbTV (tvf-web, from wpe-webos), which goes to web/ in the
+# package. Without it the package is small, and there is no HbbTV.
 set -e
 SDK="${WEBOS_SDK_PATH:-/opt/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
+WEB="$1"
+if [ -n "$WEB" ]; then
+    WEB="$(cd "$WEB" && pwd)"
+    [ -f "$WEB/run.sh" ] && [ -f "$WEB/features" ] && [ -x "$WEB/bin/tvf-web" ] || { echo "not a tvf-web bundle: $WEB" >&2; exit 1; }
+fi
 "$DIR/build.sh"
 PKG="$DIR/pkg"
 rm -rf "$PKG"
@@ -40,6 +48,7 @@ cp "$DIR"/res/lang/*.json "$PKG/res/lang/"
 # skins: each with its layouts, its fonts and their licences
 cp -r "$DIR"/res/skins "$PKG/res/"
 cp "$DIR"/res/langnames/*.json "$PKG/res/langnames/"
+[ -z "$WEB" ] || cp -a "$WEB" "$PKG/web"
 cd "$DIR"
 # ares-package wants to see a terminal
 script -qec "ares-package '$PKG' -o '$DIR'" /dev/null

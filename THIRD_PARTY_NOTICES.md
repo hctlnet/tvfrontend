@@ -30,6 +30,10 @@ software. `package.sh` copies this file and the licence texts into the package
 
 SDL2 and the Starfish media libraries are the TV's own and are not distributed with TVF.
 
+The browser for HbbTV pages (`web` in the package) is WPE WebKit with GStreamer, GLib, libsoup and other libraries, built by
+[wpe-webos](https://github.com/hctlnet/wpe-webos). `web/share/licenses/NOTICE.txt` lists its parts with versions, licences and
+sources, and the licence texts are next to it. The changes to them and the build scripts are in that repository.
+
 Before a release: check OpenSSL 3.4.1 for new advisories (it is linked statically and
 only updated with the SDK) and refresh `res/ca-certificates.crt` (e.g. from
 `/etc/ssl/certs/ca-certificates.crt` of a current Debian or Ubuntu).

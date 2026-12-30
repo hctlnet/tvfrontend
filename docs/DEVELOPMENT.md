@@ -144,8 +144,8 @@ installation and usage are in the [README](../README.md).
   it wants to be, as TS 102 796 asks for. Whether its keys are the app's at once or only after red is
   the key layout (see "Keys"). An app that the next channel signals as well goes on when the channel
   changes.
-* HbbTV (red in the live picture) only in TVF's own renderer (WPE WebKit from the
-  package `com.lsd.tvf.web`, see below). The former overlay (HTML5 app
+* HbbTV (red in the live picture) only in TVF's own renderer (WPE WebKit in the
+  directory `web` of the package, see `package.sh`). The former overlay (HTML5 app
   `com.lsd.tvf.hbbtv` placed on top of TVF) is no longer supported.
 
 ## Launch parameters
@@ -156,7 +156,8 @@ Parameters (`ares-launch -p '{"key":value,…}'`): `log` (UDP target),
 see "Languages"), `tvhUser`/`tvhPass`, `hbbtvEgress` (`rules`, `direct` or a proxy URL),
 `webBundle` (path of a
 WebKit bundle with `run.sh`, e.g. for testing a new build; `auto` = the
-package `com.lsd.tvf.web`, or without the package the old location
+directory `web` of TVF's own package, without it the package `com.lsd.tvf.web`, in which the browser came
+until TVF 1.1, or without that the old location
 `/media/developer/temp/tvf-web-sdk/tvf-web-sdk-armhf`; both are remembered,
 a remembered path without `run.sh` falls back to `auto`) – these setting
 parameters are remembered like the settings page,
@@ -352,7 +353,7 @@ kept), closing the page or Cancel discards.
 | Internet access (HbbTV) | Rules per channel | `egress.json`; or direct, or one fixed proxy – for the channels without a proxy tag from tvh |
 | Tuners, networks and scan | – | OK opens the page for reception and scan (see "Reception and scan") |
 | Address of the dish positioner | – | `host[:port]` of a positioner with a web API; without it the page has no dish and TVF asks nobody |
-| Videos (HbbTV) | Automatic | the browser add-on plays them itself, or LG's own player does; automatic: the add-on, if it can also play the protected ones on this TV (see "Testing without a remote") |
+| Videos (HbbTV) | Automatic | the browser plays them itself, or LG's own player does; automatic: the browser, if it can also play the protected ones on this TV (see "Testing without a remote") |
 
 The proxies and the channel → proxy rules (`egress.json`, empty by default, own
 rules from `res/hbbtv/egress.local.json`, see "Build options") are not editable on the TV.
@@ -731,7 +732,7 @@ page use it. GStreamer (`qtdemux`) drops the media data of such a track, so the 
 element directly. WebKit's own value is 0 there, because the manifest itself has a length, and after a
 pause it is the time of that pause. While the stream plays, WebKit's duration follows the position, so
 that its `ended` is true all the time; for these streams `polyfill.js` sets `ended` from the `ended` event
-instead. Since web package 1.261226.2300 WebKit itself reports `Infinity` there, and these replacements do nothing.
+instead. Since the browser of TVF 1.1 WebKit itself reports `Infinity` there, and these replacements do nothing.
 `seekable` still ends at the last position played and does not show the time-shift window
 (TS 102 796, 9.4.2).
 
