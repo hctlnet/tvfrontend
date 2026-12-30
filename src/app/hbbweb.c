@@ -36,6 +36,8 @@
 #define LABELS_MS 1000      /* how often to look at the labels of the colour keys */
 #define LABELS_ASK_MS 10000 /* and for how long after somebody has asked for them */
 #define LABELS_LATE_MS 3000 /* without an answer the old ones are no longer true */
+#define SHOWS_MS 400        /* how often to look whether there is anything to see of an app that asks for the arrows */
+#define SHOWS_GONE_MS 2000  /* the viewer is no longer in it after nothing for so long: another page may be loading */
 #define BLANK_MS 1000 /* the page of the app that has ended is gone after this long, reported or not */
 #define LOAD_MS 30000 /* an app of which nothing is there after this long does not come any more */
 #define AIT_MS 5000   /* no AIT this long after Red: there is none (TS 102 809 repeats it every 500 ms) */
@@ -90,7 +92,7 @@ static struct {
     int loaded;   /* it has shown a page, otherwise it is still loading */
     int starting; /* another one is loading in its place: next */
     hbb_app app, next;
-    int user;     /* the viewer is in it: opened with Red, or it took a key */
+    int user;     /* the viewer is in it: 1 = opened with Red, or it took a key, 2 = only as long as it asks (asks) */
     int red;      /* Red was pressed while it was loading: it gets the key after that */
     uint32_t hidden_at; /* it has hidden itself, and its video may still run */
     int gen;      /* counter for late replies */
@@ -109,6 +111,11 @@ static struct {
         uint32_t sent;       /* the page owes an answer since then, 0 = it does not */
         int script;          /* the page has got labels.js */
     } labels;
+    struct {               /* is there anything to see of an app that asks for the arrows? */
+        int on;
+        uint32_t next, sent; /* as for the labels */
+        uint32_t seen;       /* the last time that there was */
+    } shows;
     double ptr_x, ptr_y; /* last pointer position in the page, < 0 unknown */
     int fresh;        /* the image is one of this app */
     int layer;        /* image is placed in the UI */
@@ -209,6 +216,8 @@ static int dom_code(int key) {
  * VCR 0x20, SCROLL 0x40, INFO 0x80, NUMERIC 0x100, ALPHA 0x200, OTHER 0x400. Those of dom_code() are
  * ALL_KEYS, before the viewer has pressed one of them for the app EARLY_KEYS (TS 102 796 10.2.2.1) */
 #define ALL_KEYS 0x13F
+#define DIGIT_KEYS 0x100
+#define ARROW_KEYS 0x10 /* with OK and Back */
 #define EARLY_KEYS 0x1F
 
 static int key_mask(int k) {
@@ -224,9 +233,10 @@ static int key_mask(int k) {
 /* Keys until the app has set its keyset. A broadcast-independent one gets all of them (OIPF DAE
  * 7.2.5). For an app of the channel the DAE says none, but there are apps that wait for keys and
  * never ask for any, and TS 102 796 10.2.2.1 allows more keys than the app has asked for: all of them
- * once the viewer is in it, before that only Red (otherwise it would take digits, OK and arrows from TVF) */
+ * once the viewer is in it, before that only Red (otherwise it would take digits, OK and arrows from TVF).
+ * The digits stay with TVF until it has been opened with Red */
 static int keyset(void) {
-    int all = S.app.activated ? ALL_KEYS : EARLY_KEYS;
+    int all = !S.app.activated ? EARLY_KEYS : S.user == 2 ? ALL_KEYS & ~DIGIT_KEYS : ALL_KEYS;
     return all & (S.app.keyset_set ? S.app.keyset : S.app.independent || S.user ? ALL_KEYS : 0x1);
 }
 
@@ -236,9 +246,20 @@ static int wants(int k) { return (keyset() & key_mask(k)) != 0; }
  * opened it with Red */
 static int has_keys(void) { return S.running && S.app.shown && !V.moved && (S.user || g_first); }
 
+/* "Standard", not opened with Red: the app has asked for the arrows, OK and Back */
+static int wants_arrows(void) {
+    return !g_first && S.user != 1 && S.running && S.app.shown && !V.moved && S.app.keyset_set && S.app.keyset & ARROW_KEYS;
+}
+
+/* ... and there is something of it to see, such as a question about cookies: then it gets them at once, and
+ * TVF has them again when that is over. There are apps that ask for them with nothing on the screen */
+static int asks(void) { return wants_arrows() && S.shows.on; }
+
+static int takes(int k) { return k && wants(k) && (has_keys() || (key_mask(k) == ARROW_KEYS && asks())); }
+
 /* The app has the focus while it can get keys (10.2.2.1): its window gets the events for that */
 static void update_focus(void) {
-    int on = has_keys() && !act.covered();
+    int on = (has_keys() || asks()) && !act.covered();
     if (on == S.focus || !webr_ready()) return;
     S.focus = on;
     webr_focus(on);
@@ -317,7 +338,10 @@ int hbbweb_foreground(void) { return has_keys() && S.user; }
 
 int hbbweb_may_play(void) { return S.running && S.app.shown && !V.moved; }
 
-void hbbweb_set_keys_first(int on) { g_first = on; }
+void hbbweb_set_keys_first(int on) {
+    g_first = on;
+    if (S.user == 2) S.user = 1;
+}
 
 /* ---------------- Loading ---------------- */
 
@@ -800,7 +824,7 @@ int hbbweb_open(void) {
         return 1;
     }
     if (S.running) {
-        int first = !S.user;
+        int first = S.user != 1;
         S.user = 1;
         S.red = 0;
         /* there are apps that never call show(). Now somebody wants to see it */
@@ -883,8 +907,7 @@ int hbbweb_open_given(int channel, const char *json, const char *rewrites) {
 /* ---------------- Keys ---------------- */
 
 int hbbweb_takes(int key) {
-    int vk = dom_code(key);
-    return vk && has_keys() && wants(vk);
+    return takes(dom_code(key));
 }
 
 int hbbweb_takes_red(void) { return S.loaded && hbbweb_visible() && wants(403); }
@@ -906,6 +929,57 @@ void hbbweb_labels(unsigned keys, char out[4][128]) {
 
 static void labels_reset(void) { memset(&S.labels, 0, sizeof(S.labels)); }
 
+/* a function of labels.js: its result comes as the message hbbtv-<what> */
+static int look(const char *what, const char *call) {
+    size_t n = strlen(g_labels_js) + 512;
+    char *js = malloc(n);
+    if (!js) return 0;
+    snprintf(js, n,
+             "%s;(function(){var t=performance.now(),r=null;try{r=%s}catch(e){}"
+             "window.top.webkit.messageHandlers.tvf.postMessage({type:'hbbtv-%s',app:%d,%s:r,ms:performance.now()-t});})()",
+             S.labels.script ? "" : g_labels_js, call, what, S.app.n, what);
+    webr_eval(js);
+    free(js);
+    S.labels.script = 1;
+    return 1;
+}
+
+/* when to look again: at most a twentieth of the page's time */
+static uint32_t look_again(double ms, uint32_t every) {
+    return SDL_GetTicks() + (ms > 0 && ms < 1000 ? every > ms * 20 ? every : (uint32_t) (ms * 20) : every * 20);
+}
+
+static void shows_poll(void) {
+    uint32_t now = SDL_GetTicks();
+    int asked = wants_arrows();
+    if (!asked) {
+        S.shows.on = 0;
+        S.shows.next = S.shows.sent = 0;
+    } else if (S.shows.sent && (int32_t) (now - S.shows.sent) > LABELS_LATE_MS) {
+        S.shows.on = 0;
+        S.shows.sent = 0;
+    } else if (!S.shows.sent && (int32_t) (now - S.shows.next) >= 0 && g_labels_js && S.loaded && webr_running()) {
+        if (look("shows", "window.__tvfShows()")) S.shows.sent = now | 1;
+    }
+    if (S.user != 2) return;
+    /* what it opens may play a video with nothing else to see, or still be loading */
+    if (S.shows.on || S.starting || !S.loaded || hbbmedia_active() || webmedia_active()) S.shows.seen = now;
+    else if (!asked || (int32_t) (now - S.shows.seen) > SHOWS_GONE_MS) {
+        S.user = 0;
+        mt_log("[hbbweb] the arrows, OK and Back belong to TVF again");
+    }
+}
+
+static void shows_result(const cJSON *m) {
+    double ms = jnum(m, "ms", 0);
+    int on = jtrue(m, "shows");
+    if (!S.shows.sent) return;
+    S.shows.sent = 0;
+    S.shows.next = look_again(ms, SHOWS_MS);
+    if (on != S.shows.on) mt_log("[hbbweb] the app asks for the arrows, and there is %s to see (%.0f ms)", on ? "something" : "nothing", ms);
+    S.shows.on = on;
+}
+
 static void labels_poll(void) {
     uint32_t now = SDL_GetTicks();
     if (!S.labels.until) return;
@@ -922,17 +996,9 @@ static void labels_poll(void) {
     if (S.labels.sent || !S.labels.keys || (int32_t) (now - S.labels.next) < 0 || !g_labels_js || !S.running || !S.loaded ||
         !webr_running())
         return;
-    size_t n = strlen(g_labels_js) + 512;
-    char *js = malloc(n);
-    if (!js) return;
-    snprintf(js, n,
-             "%s;(function(){var t=performance.now(),l=[];try{l=window.__tvfLabels(%u)}catch(e){}"
-             "window.top.webkit.messageHandlers.tvf.postMessage({type:'hbbtv-labels',app:%d,labels:l,ms:performance.now()-t});})()",
-             S.labels.script ? "" : g_labels_js, S.labels.keys, S.app.n);
-    webr_eval(js);
-    free(js);
-    S.labels.script = 1;
-    S.labels.sent = now | 1;
+    char call[48];
+    snprintf(call, sizeof(call), "window.__tvfLabels(%u)", S.labels.keys);
+    if (look("labels", call)) S.labels.sent = now | 1;
 }
 
 static void labels_result(const cJSON *m) {
@@ -941,8 +1007,7 @@ static void labels_result(const cJSON *m) {
     int changed = 0;
     if (!S.labels.sent) return;
     S.labels.sent = 0;
-    /* at most a twentieth of the page's time */
-    S.labels.next = SDL_GetTicks() + (ms > 0 && ms < 1000 ? LABELS_MS > ms * 20 ? LABELS_MS : (uint32_t) (ms * 20) : LABELS_MS * 20);
+    S.labels.next = look_again(ms, LABELS_MS);
     for (int i = 0; i < 4; i++) {
         const cJSON *t = cJSON_GetArrayItem(l, i);
         const char *s = cJSON_IsString(t) && strlen(t->valuestring) < sizeof(S.labels.text[i]) ? t->valuestring : "";
@@ -972,10 +1037,16 @@ int hbbweb_key(int key) {
         hbbweb_close("Exit");
         return 1;
     }
-    if (!has_keys()) return 0;
     int vk = dom_code(key);
-    if (vk && wants(vk)) {
-        S.user = 1; /* from now on as if opened with Red */
+    if (takes(vk)) {
+        if (!has_keys()) {
+            int banner = osd_visible();
+            osd_hide();
+            if (banner && (vk == 13 || vk == 461)) return 1; /* it has covered the question: nobody has read that yet */
+            S.user = 2;
+            S.shows.seen = SDL_GetTicks();
+            update_focus();
+        } else if (S.user != 2 || vk == 403) S.user = 1; /* from now on as if opened with Red */
         V.short_lives = 0;
         if (vk == 19 || vk == 415 || vk == 413) S.app.paused = vk == 19;
         activate();
@@ -997,7 +1068,7 @@ int hbbweb_pointer(int ev, int x, int y) {
     if (!has_keys() || !S.pointer || !S.app.activated) return 0;
     S.ptr_x = x * (double) PAGE_W / SCREEN_W;
     S.ptr_y = y * (double) PAGE_H / SCREEN_H;
-    if (ev != PTR_MOVE) S.user = 1;
+    if (ev != PTR_MOVE && !S.user) S.user = 1;
     webr_pointer(ev == PTR_DOWN ? "down" : ev == PTR_UP ? "up" : "move", S.ptr_x, S.ptr_y);
     return 1;
 }
@@ -1020,8 +1091,8 @@ int hbbweb_wheel(int dir) {
         return 1;
     }
     int vk = dir > 0 ? 38 : 40;
-    if (!wants(vk)) return S.user;
-    S.user = 1;
+    if (!wants(vk)) return S.user != 0;
+    if (!S.user) S.user = 1;
     activate();
     webr_key(vk);
     return 1;
@@ -1251,6 +1322,7 @@ static void on_msg(const cJSON *m) {
     }
     if (!strcmp(type, "hbbtv-launch")) {
         const char *u = jstr(m, "url");
+        if (S.user == 2) S.user = 1; /* what the viewer has opened from it is opened */
         if (u && strlen(u) >= URL_MAX) webr_eval("window.__tvfLoadError&&__tvfLoadError()");
         else if (u && !strncasecmp(u, "dvb:", 4)) launch_dvb(u);
         else if (u && (!strncasecmp(u, "http:", 5) || !strncasecmp(u, "https:", 6))) start_app(u, NULL, 1);
@@ -1317,6 +1389,7 @@ static void on_msg(const cJSON *m) {
         volume(100); /* its video/broadcast objects are new */
         new_lists();
         labels_reset();
+        S.shows.next = S.shows.sent = 0;
     } else if (!strcmp(type, "hbbtv-loaded")) {
         S.loaded = 1;
         S.pointer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "pointer"));
@@ -1324,6 +1397,8 @@ static void on_msg(const cJSON *m) {
                S.app.keyset_set ? "" : "(default) ", keyset());
     } else if (!strcmp(type, "hbbtv-labels")) {
         labels_result(m);
+    } else if (!strcmp(type, "hbbtv-shows")) {
+        shows_result(m);
     } else if (!strcmp(type, "hbbtv-pointer")) {
         S.pointer = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "on"));
         mt_log("[hbbweb] pointer control %s", S.pointer ? "on" : "off");
@@ -1512,5 +1587,6 @@ void hbbweb_poll(void) {
         webr_eval("window.__tvfBC&&__tvfBC()");
     }
     labels_poll();
+    shows_poll();
     if (S.script_at && S.running && (int32_t) (SDL_GetTicks() - S.script_at) >= 0) set_user_script();
 }
