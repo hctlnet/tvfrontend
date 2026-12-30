@@ -1440,6 +1440,12 @@ static cJSON *choose_track(const cJSON *params, int subs, rpc_err *e) {
     return cJSON_CreateString("OK");
 }
 
+/* The volume of the device: *muted, and -1 if it does not tell one */
+static int volume(int *muted) {
+    *muted = 0;
+    return act.volume ? act.volume(muted) : -1;
+}
+
 /* not one of Kodi's: what the keys do while an HbbTV app is on the screen */
 static cJSON *tvf_state(void) {
     static const char *const names[KODI_KEY_GROUPS] = {"red",        "green",   "yellow", "blue",
@@ -1448,7 +1454,17 @@ static cJSON *tvf_state(void) {
     static kodi_hbbtv h;
     static kodi_teletext t;
     cJSON *r = cJSON_CreateObject();
-    cJSON_AddItemToArray(cJSON_AddArrayToObject(r, "actions"), cJSON_CreateString("teletext"));
+    cJSON *can = cJSON_AddArrayToObject(r, "actions");
+    cJSON_AddItemToArray(can, cJSON_CreateString("teletext"));
+    int muted, loud = volume(&muted);
+    if (loud >= 0) {
+        cJSON_AddItemToArray(can, cJSON_CreateString("volumeup"));
+        cJSON_AddItemToArray(can, cJSON_CreateString("volumedown"));
+        cJSON_AddItemToArray(can, cJSON_CreateString("mute"));
+        cJSON *v = cJSON_AddObjectToObject(r, "volume");
+        cJSON_AddNumberToObject(v, "level", loud);
+        cJSON_AddBoolToObject(v, "muted", muted);
+    }
     if (act.teletext(&t)) {
         cJSON *o = cJSON_AddObjectToObject(r, "teletext");
         cJSON_AddStringToObject(o, "page", t.page);
@@ -1657,6 +1673,34 @@ static cJSON *player_open(const cJSON *params, rpc_err *e) {
 
 /* ---- Keys ---- */
 
+/* Where there is none, the answers are those of a Kodi at full volume that takes everything */
+static cJSON *set_volume(const cJSON *p, rpc_err *e) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(p, "volume");
+    int muted, now = volume(&muted);
+    if (now < 0) return cJSON_CreateNumber(100);
+    if (cJSON_IsNumber(v) && v->valuedouble >= 0 && v->valuedouble <= 100) {
+        now = (int) (v->valuedouble + 0.5);
+        act.set_volume(KODI_VOLUME, now);
+    } else if (cJSON_IsString(v) && (!strcmp(v->valuestring, "increment") || !strcmp(v->valuestring, "decrement"))) {
+        int up = v->valuestring[0] == 'i';
+        now += up ? now < 100 : -(now > 0);
+        act.set_volume(KODI_VOLUME_STEP, up ? 1 : -1);
+    } else {
+        return fail(e, -32602, "volume is 0 to 100, increment or decrement");
+    }
+    return cJSON_CreateNumber(now);
+}
+static cJSON *set_mute(const cJSON *p, rpc_err *e) {
+    const cJSON *m = cJSON_GetObjectItemCaseSensitive(p, "mute");
+    int muted, now = volume(&muted);
+    if (now < 0) return cJSON_CreateNumber(100);
+    if (cJSON_IsBool(m)) muted = cJSON_IsTrue(m);
+    else if (cJSON_IsString(m) && !strcmp(m->valuestring, "toggle")) muted = !muted;
+    else return fail(e, -32602, "mute is true, false or toggle");
+    act.set_volume(KODI_MUTE, muted);
+    return cJSON_CreateBool(muted);
+}
+
 static cJSON *input_action(const char *a) {
     static const struct {
         const char *name;
@@ -1674,6 +1718,11 @@ static cJSON *input_action(const char *a) {
     }
     else if (!strncmp(a, "number", 6) && a[6] >= '0' && a[6] <= '9' && !a[7]) act.key(KEY_DIGIT0 + (a[6] - '0'));
     else if (!strcmp(a, "teletext")) act.teletext_key();
+    else if (!strcmp(a, "volumeup") || !strcmp(a, "volumedown") || !strcmp(a, "mute")) {
+        int muted, now = volume(&muted);
+        if (now >= 0 && a[0] == 'm') act.set_volume(KODI_MUTE, !muted);
+        else if (now >= 0) act.set_volume(KODI_VOLUME_STEP, a[6] == 'u' ? 1 : -1);
+    }
     else {
         int page = !strncmp(a, "hbbtv.", 6);
         for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
@@ -1743,8 +1792,8 @@ static cJSON *introspect(void) {
         cJSON_AddItemToObject(d, "params", cJSON_CreateArray());
     }
     cJSON *n = cJSON_AddObjectToObject(r, "notifications");
-    const char *nt[] = {"Player.OnPlay", "Player.OnPause", "Player.OnResume", "Player.OnStop"};
-    for (int i = 0; i < 4; i++) cJSON_AddStringToObject(cJSON_AddObjectToObject(n, nt[i]), "type", "notification");
+    const char *nt[] = {"Player.OnPlay", "Player.OnPause", "Player.OnResume", "Player.OnStop", "Application.OnVolumeChanged"};
+    for (int i = 0; i < 5; i++) cJSON_AddStringToObject(cJSON_AddObjectToObject(n, nt[i]), "type", "notification");
     cJSON_AddObjectToObject(r, "types");
     return r;
 }
@@ -1772,9 +1821,13 @@ static cJSON *dispatch(const char *m, const cJSON *p, rpc_err *e) {
     if (!strcmp(m, "Application.GetProperties")) {
         cJSON *r = props_obj(p, app_props, 4);
         if (cJSON_GetObjectItem(r, "name")) cJSON_ReplaceItemInObject(r, "name", cJSON_CreateString(cfg.name));
+        int muted, now = volume(&muted);
+        if (now >= 0 && cJSON_GetObjectItem(r, "volume")) cJSON_ReplaceItemInObject(r, "volume", cJSON_CreateNumber(now));
+        if (now >= 0 && cJSON_GetObjectItem(r, "muted")) cJSON_ReplaceItemInObject(r, "muted", cJSON_CreateBool(muted));
         return r;
     }
-    if (!strcmp(m, "Application.SetVolume") || !strcmp(m, "Application.SetMute")) return cJSON_CreateNumber(100);
+    if (!strcmp(m, "Application.SetVolume")) return set_volume(p, e);
+    if (!strcmp(m, "Application.SetMute")) return set_mute(p, e);
     if (!strcmp(m, "XBMC.GetInfoLabels")) { /* with the MAC for Wake-on-LAN, for clients that ask (Kore does not) */
         cJSON *r = cJSON_CreateObject();
         const cJSON *l;
@@ -2021,6 +2074,16 @@ static void watch_state(void) {
     last.ch = ch;
     last.rec = rec;
     last.paused = paused;
+    static int loud = -1, quiet;
+    int muted, v = send ? volume(&muted) : -1;
+    if (v < 0) return;
+    if (loud >= 0 && (v != loud || muted != quiet)) {
+        cJSON *d = cJSON_CreateObject();
+        cJSON_AddNumberToObject(d, "volume", v);
+        cJSON_AddBoolToObject(d, "muted", muted);
+        notify("Application.OnVolumeChanged", d);
+    }
+    loud = v, quiet = muted;
 }
 
 /* The request being worked on; a batch may take several calls of kodi_poll() */

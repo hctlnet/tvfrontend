@@ -3249,7 +3249,7 @@ int main(int argc, char *argv[]) {
         static const kodi_actions ka = {kodi_channel, kodi_live_paused, kodi_tune,    kodi_step,
                                         kodi_stop,    kodi_key,         kodi_request, kodi_front,
                                         kodi_tracks,  kodi_choose,      kodi_hbbtv_app, kodi_app_key,
-                                        kodi_ttx,     kodi_ttx_key,     settings_get, kodi_set};
+                                        kodi_ttx,     kodi_ttx_key,     settings_get, kodi_set, NULL, NULL};
         if (kc.http_port > 0 || kc.tcp_port > 0) {
             if (kodi_start(&kc, &ka, fetch_wake) != 0) mt_log("[app] Kodi remote (Kore) could not start");
             /* for kodi_request: watch the foreground app (and power on/off, below) */

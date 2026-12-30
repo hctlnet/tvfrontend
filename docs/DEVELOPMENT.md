@@ -535,7 +535,7 @@ TVF itself answers Kodi's JSON-RPC (`src/app/kodi.c`), so Kore controls the TV
 directly: HTTP on port 8080
 (`/jsonrpc`, `/image/…` = logos and programme images from tvh's image cache, only
 those) and TCP on port 9090 (JSON-RPC plus the notifications `Player.OnPlay`,
-`OnPause`, `OnResume`, `OnStop`). TVF announces itself via mDNS like a Kodi
+`OnPause`, `OnResume`, `OnStop` and `Application.OnVolumeChanged`). TVF announces itself via mDNS like a Kodi
 (`_xbmc-jsonrpc-h._tcp`, `_xbmc-jsonrpc._tcp`, `src/net/mdns.c`), so Kore's search
 finds it under its name. It does so once a minute, as Kore on iOS stops searching after the
 first answers and then lists only what the phone had already heard of; manually: the TV's IP address, HTTP port 8080, TCP port
@@ -583,6 +583,11 @@ for the channel. A track with `"http": true` comes without timeshift, teletext, 
 HbbTV. The lists are empty while TVF is in the background and while a video of an HbbTV app has
 the TV picture off.
 
+Volume: `Application.SetVolume` (0 to 100, `"increment"` or `"decrement"`), `Application.SetMute`
+(`true`, `false` or `"toggle"`) and the actions `volumeup`, `volumedown` and `mute` turn that of the
+device, where TVF can. `TVF.GetState` then has `"volume": {"level": 20, "muted": false}`, and these
+three are in its `actions`. On webOS they do nothing, and the volume is always 100.
+
 `TVF.GetState` is not one of Kodi's calls. It tells a remote what its keys do while teletext or an
 HbbTV app is on the screen. Without them `teletext` is `false` and `hbbtv` is `null`:
 
@@ -599,8 +604,8 @@ Open teletext takes all keys, also from an HbbTV app behind it. `page` is the pa
 colour key leads to the `page` that the broadcaster has set for it (FLOF or TOP); `label` is its text in the
 last row, left out if that row does not belong to the keys or has the colour of the key more than once. Without
 such a page the key does what `action` says: `prev` and `next` go to the page before and after, `index`
-to page 100, and `close` leaves teletext. `actions` are actions of `Input.ExecuteAction` that only TVF
-has: `teletext` opens teletext and closes it again, also over an HbbTV app that has the blue key.
+to page 100, and `close` leaves teletext. `actions` are actions of `Input.ExecuteAction` that not every
+version of TVF or every device has: `teletext` opens teletext and closes it again, also over an HbbTV app that has the blue key.
 
 `url` is the address of the page without its query, `title` the name of the app in the AIT (left
 out if it has none). A key of a group in `keys` goes to the page if it is pressed now, and TVF

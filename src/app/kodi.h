@@ -58,6 +58,9 @@ enum kodi_key_group {
     KODI_KEY_GROUPS
 };
 
+/* KODI_VOLUME_STEP: one step, value > 0 up; KODI_MUTE: value 1 on, 0 off */
+enum kodi_volume { KODI_VOLUME, KODI_VOLUME_STEP, KODI_MUTE };
+
 typedef struct {
     int (*channel)(void);     /* current channel, 0 = none */
     int (*live_paused)(void); /* live paused (timeshift) */
@@ -77,6 +80,9 @@ typedef struct {
     cJSON *(*settings)(const char *lang); /* the choices of the settings page (settings_get) */
     /* store some; restart: TVF may start again for them. Returns a kodi_restart, or -1 with the reason in err */
     int (*set)(const cJSON *values, int restart, char *err, size_t n);
+    /* the volume of the device, 0 to 100, -1 = it does not tell one, and then set_volume is not called. Both NULL: the same */
+    int (*volume)(int *muted);
+    void (*set_volume)(int what, int value); /* a kodi_volume */
 } kodi_actions;
 
 typedef struct {
