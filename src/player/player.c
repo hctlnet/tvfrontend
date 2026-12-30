@@ -198,7 +198,7 @@ struct player {
     int have_ainfo;
     uint64_t layout_bits; /* HTSP: audio streams (index < 64) whose layout is still to be read */
     char immersive[16];   /* under lock: AUDIO_INFO "immersive" of the decoder ("ATMOS", "none"), "" = not told */
-    int64_t base90, ptd_ns;
+    int64_t base90, last90, ptd_ns; /* last90: the last time stamp, relative to the base */
     int pcm_mode;        /* the TV gets PCM: MP2 via minimp3, FLAC via flac_pcm */
     mpa_pcm *mpa;
     flac_pcm *flac;
@@ -319,11 +319,17 @@ static const char *ev_name(int t) {
 /* ms since session start, for the timeline in the log */
 static double sms(const player *b, int64_t t) { return t ? (double) (t - b->s0) / 1e6 : -1.0; }
 
-/* 90 kHz PTS relative to the base, as ns. Wraparound (33 bits) accounted for. */
-static int64_t rebase_ns(const player *b, int64_t pts90) {
-    int64_t d = (pts90 - b->base90) & PTS_MASK;
+/* 90 kHz PTS relative to the base, as ns. The counter wraps around (33 bits, 26 hours): the time next to the last one is
+ * meant, however long that is after the base */
+static int64_t rebase_ns(player *b, int64_t pts90) {
+    int64_t d = (pts90 - b->base90 - b->last90) & PTS_MASK;
     if (d >= (1LL << 32)) d -= (1LL << 33);
-    return d * 100000 / 9;
+    return (b->last90 += d) * 100000 / 9;
+}
+/* the time stamp pts90 is to become ns */
+static void set_base(player *b, int64_t pts90, int64_t ns) {
+    b->last90 = ns * 9 / 100000;
+    b->base90 = (pts90 - b->last90) & PTS_MASK;
 }
 
 /* ------------------------------------------------------------------ */
@@ -939,7 +945,7 @@ static void radio_entry(player *b, const uint8_t *data, size_t len, int64_t pts)
         return;
     }
     b->t_key = mt_now_ns();
-    b->base90 = (pts - (int64_t) b->margin_ms * 90) & PTS_MASK;
+    set_base(b, pts, (int64_t) b->margin_ms * NS_PER_MS);
     b->ptd_ns = b->ptd0 ? 0 : (int64_t) b->margin_ms * NS_PER_MS;
     b->key_pts_ns = rebase_ns(b, pts);
     mt_log("[ts] entry (radio): %s audio after %.1f ms, %llu audio PES dropped before it, stream PTS %lld (%.3f s)",
@@ -992,7 +998,7 @@ static void rejoin_pes(player *b, int video, const uint8_t *data, size_t len, in
     int64_t now = mt_now_ns();
     int64_t gap = b->last_vfeed_at && !b->vod ? now - b->last_vfeed_at : 0; /* (a file waits for the player) */
     int64_t at = b->max_fed_vpts_ns + gap;
-    b->base90 = (pts - at * 9 / 100000) & PTS_MASK;
+    set_base(b, pts, at);
     b->vmin_ns = at; /* the leading pictures of an open GOP reference the old stream */
     b->amin_ns = b->a_fed ? b->last_fed_apts_ns + 20 * NS_PER_MS : 0;
     b->last_vpts_ns = 0; /* no "PTS jump" message for the new base */
@@ -1064,7 +1070,7 @@ static void on_pes(void *user, int pid, const uint8_t *data, size_t len, int64_t
             return;
         }
         b->t_key = mt_now_ns();
-        b->base90 = (pts - (int64_t) b->margin_ms * 90) & PTS_MASK;
+        set_base(b, pts, (int64_t) b->margin_ms * NS_PER_MS);
         b->ptd_ns = b->ptd0 ? 0 : (int64_t) b->margin_ms * NS_PER_MS;
         b->key_pts_ns = rebase_ns(b, pts);
         mt_log("[ts] entry: %s (%s, rai=%d, %zu bytes) after %.1f ms, %llu video PES dropped before it, "
@@ -1369,7 +1375,7 @@ static void decode_restart(player *b, const char *why) {
     b->flac = NULL;
     b->state = ST_WAIT_KEY;
     b->radio_held = 0; /* radio finds its entry again */
-    b->base90 = 0;
+    set_base(b, 0, 0);
     b->ptd_ns = 0;
     b->last_vpts_ns = b->last_apts_ns = b->last_fed_vpts_ns = b->last_fed_apts_ns = 0;
     b->max_fed_vpts_ns = b->last_vfeed_at = b->vmin_ns = b->amin_ns = 0;
@@ -1907,7 +1913,7 @@ static void reset_session(player *b) {
     pthread_mutex_lock(&b->lock);
     b->immersive[0] = 0;
     pthread_mutex_unlock(&b->lock);
-    b->base90 = 0;
+    set_base(b, 0, 0);
     b->ptd_ns = 0;
     b->last_vpts_ns = b->last_apts_ns = b->last_fed_vpts_ns = b->last_fed_apts_ns = 0;
     b->max_fed_vpts_ns = b->last_vfeed_at = b->vmin_ns = b->amin_ns = 0;
