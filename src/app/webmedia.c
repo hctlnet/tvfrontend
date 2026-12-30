@@ -1340,7 +1340,7 @@ static void feed_loop(wm_session *s) {
             if (!st->eos || st->qh) all_eos = 0;
             if (st->last_end != NO_TIME && (end == NO_TIME || st->last_end > end)) end = st->last_end;
         }
-        if (any && all_eos && !s->eos_pushed && s->decode && (s->pics || !s->decode_over)) {
+        if (any && all_eos && !s->eos_pushed && s->decode && open_stream(v) && (s->pics || !s->decode_over)) {
             if (!s->decode_over) last_pictures(s);
             else timed_wait(&s->cond, &s->lock, 10); /* the pipeline is full */
             continue;

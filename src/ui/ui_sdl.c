@@ -66,7 +66,7 @@ void ui_set_under(const ui_under *u) { g_under = u; }
 void ui_set_layer(SDL_Texture *t) {
     g_layer = t;
     TVF_LAYER_SHOWN(t != NULL);
-    if (t && g_under) /* premultiplied, over the picture */
+    if (!TVF_VIDEO_PLANE && t && g_under) /* premultiplied, over the picture */
         SDL_SetTextureBlendMode(t, SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
                                                               SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ONE,
                                                               SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD));
