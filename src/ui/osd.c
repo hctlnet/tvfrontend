@@ -3,6 +3,7 @@
 #include "i18n.h"
 
 #include "log.h"
+#include "platform.h"
 #include "skin.h"
 #include "ui.h"
 
@@ -176,8 +177,9 @@ void osd_rec_mode(const char *title, const char *subtitle, const char *plot, con
         skin_str(vb, "now.plot", pl);
     }
     /* only characters that Lato has (no arrow symbols) */
-    skin_str(vb, "next.title", _("OK pause   Left \xE2\x88\x92" "10 s   Right +30 s   Down \xE2\x88\x92" "5 min   "
-                                    "Up +5 min   Back list"));
+    skin_str(vb, "next.title", TVF_FULL_REMOTE ? _("OK pause   Left \xE2\x88\x92" "10 s   Right +30 s   Down \xE2\x88\x92" "5 min   "
+                                                      "Up +5 min   Back list")
+                                               : _("Hold OK: menu"));
     osd_rec_progress(0, 0, "");
 }
 

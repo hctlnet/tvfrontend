@@ -4,6 +4,7 @@
 
 #include "md5.h"
 #include "log.h"
+#include "platform.h"
 
 #include <errno.h>
 #include <netdb.h>
@@ -366,13 +367,13 @@ static void build_digest(const char *www, const char *method, const url_parts *u
 
 /* One request; reads the header, puts the start of the body into c->pre. www receives
  * WWW-Authenticate (if present). */
-static __thread const char *t_extra; /* extra header lines (http_open_hdr) */
+PER_THREAD(const char *, t_extra, NULL); /* extra header lines (http_open_hdr) */
 /* http_request: method, body, every status counts as a response */
-static __thread const char *t_method;
-static __thread const void *t_body;
-static __thread size_t t_body_len;
-static __thread int t_any;
-static __thread long long t_range_to = -1; /* http_open_span: end of the range */
+PER_THREAD(const char *, t_method, NULL);
+PER_THREAD(const void *, t_body, NULL);
+PER_THREAD(size_t, t_body_len, 0);
+PER_THREAD(int, t_any, 0);
+PER_THREAD(long long, t_range_to, -1); /* http_open_span: end of the range */
 
 /* send everything (body: send() may write partially) */
 static int io_send_all(http_conn *c, const void *b, size_t n) {
@@ -399,8 +400,8 @@ static int do_request(const url_parts *u, const char *auth_line, long long range
         return -1;
     }
     char range[64] = "";
-    if (range_from >= 0 && t_range_to >= range_from)
-        snprintf(range, sizeof(range), "Range: bytes=%lld-%lld\r\n", range_from, t_range_to);
+    if (range_from >= 0 && MINE(t_range_to) >= range_from)
+        snprintf(range, sizeof(range), "Range: bytes=%lld-%lld\r\n", range_from, MINE(t_range_to));
     else if (range_from >= 0) snprintf(range, sizeof(range), "Range: bytes=%lld-\r\n", range_from);
     char req[6144];
     /* Host without the default port (some CDNs compare exactly) */
@@ -408,17 +409,17 @@ static int do_request(const url_parts *u, const char *auth_line, long long range
     char target[4400];
     if (via_proxy) snprintf(target, sizeof(target), "http://%s:%s%s", u->host, u->port, u->path);
     else snprintf(target, sizeof(target), "%s", u->path);
-    const char *ex = t_extra ? t_extra : "";
+    const char *ex = MINE(t_extra) ? MINE(t_extra) : "";
     int ua = !strcasestr(ex, "User-Agent:");
     char clen[48] = "";
-    if (t_body) snprintf(clen, sizeof(clen), "Content-Length: %zu\r\n", t_body_len);
+    if (MINE(t_body)) snprintf(clen, sizeof(clen), "Content-Length: %zu\r\n", MINE(t_body_len));
     int n = snprintf(req, sizeof(req),
                      "%s %s HTTP/1.0\r\nHost: %s%s%s\r\n%sConnection: close\r\n%s%s%s%s\r\n",
-                     t_method ? t_method : "GET", target, u->host, defport ? "" : ":", defport ? "" : u->port,
+                     MINE(t_method) ? MINE(t_method) : "GET", target, u->host, defport ? "" : ":", defport ? "" : u->port,
                      ua ? "User-Agent: TVF\r\n" : "", range, auth_line ? auth_line : "", ex, clen);
     /* MSG_NOSIGNAL: after a cancel (shutdown) there would otherwise be SIGPIPE */
     if (n <= 0 || (size_t) n >= sizeof(req) || io_send(c, req, (size_t) n) != n ||
-        (t_body && t_body_len && io_send_all(c, t_body, t_body_len) != 0)) {
+        (MINE(t_body) && MINE(t_body_len) && io_send_all(c, MINE(t_body), MINE(t_body_len)) != 0)) {
         conn_drop(h, c);
         return -1;
     }
@@ -494,23 +495,23 @@ static int do_request(const url_parts *u, const char *auth_line, long long range
     return 0;
 }
 
-static __thread int t_quiet;
+PER_THREAD(int, t_quiet, 0);
 
 int http_open(const char *url, const char *user, const char *pass, http_conn *out) {
     return http_open_range(url, user, pass, -1, out);
 }
 
 int http_open_quiet(const char *url, const char *user, const char *pass, http_conn *out) {
-    t_quiet = 1;
+    MINE(t_quiet) = 1;
     int r = http_open_range(url, user, pass, -1, out);
-    t_quiet = 0;
+    MINE(t_quiet) = 0;
     return r;
 }
 
 int http_open_hdr(const char *url, const char *extra_headers, const http_hook *hook, http_conn *out) {
-    t_extra = extra_headers;
+    MINE(t_extra) = extra_headers;
     int r = http_open_ex(url, NULL, NULL, -1, hook, out);
-    t_extra = NULL;
+    MINE(t_extra) = NULL;
     return r;
 }
 
@@ -519,11 +520,11 @@ int http_open_range(const char *url, const char *user, const char *pass, long lo
 }
 
 int http_open_span(const char *url, long long from, long long to, http_conn *out) {
-    t_range_to = to;
-    t_quiet = 1;
+    MINE(t_range_to) = to;
+    MINE(t_quiet) = 1;
     int r = http_open_ex(url, NULL, NULL, from, NULL, out);
-    t_quiet = 0;
-    t_range_to = -1;
+    MINE(t_quiet) = 0;
+    MINE(t_range_to) = -1;
     if (r == 0 && out->status != 206) { /* the whole file would be too much */
         mt_log("[http] server ignores Range");
         http_close(out);
@@ -585,17 +586,17 @@ void http_url_userinfo(const char *user, const char *pass, char *out, size_t n) 
 
 int http_request(const char *method, const char *url, const char *extra_headers, const void *body, size_t len,
                  const http_hook *hook, http_conn *out) {
-    t_method = method;
-    t_body = body;
-    t_body_len = len;
-    t_extra = extra_headers;
-    t_any = 1;
+    MINE(t_method) = method;
+    MINE(t_body) = body;
+    MINE(t_body_len) = len;
+    MINE(t_extra) = extra_headers;
+    MINE(t_any) = 1;
     int r = http_open_ex(url, NULL, NULL, -1, hook, out);
-    t_method = NULL;
-    t_body = NULL;
-    t_body_len = 0;
-    t_extra = NULL;
-    t_any = 0;
+    MINE(t_method) = NULL;
+    MINE(t_body) = NULL;
+    MINE(t_body_len) = 0;
+    MINE(t_extra) = NULL;
+    MINE(t_any) = 0;
     return r;
 }
 
@@ -644,13 +645,13 @@ int http_open_ex(const char *url, const char *user, const char *pass, long long 
             char next[4096];
             http_join_url(cur, out->location, next, sizeof(next));
             char lu[MT_URL];
-            if (!t_quiet) mt_log("[http] %d -> %s", st, mt_log_url(next, lu));
+            if (!MINE(t_quiet)) mt_log("[http] %d -> %s", st, mt_log_url(next, lu));
             conn_drop(hook, out);
             /* 301-303 after POST: continue with GET without body (like browsers) */
-            if (st != 307 && st != 308 && t_body) {
-                t_method = NULL;
-                t_body = NULL;
-                t_body_len = 0;
+            if (st != 307 && st != 308 && MINE(t_body)) {
+                MINE(t_method) = NULL;
+                MINE(t_body) = NULL;
+                MINE(t_body_len) = 0;
             }
             snprintf(cur, sizeof(cur), "%s", next);
             continue;
@@ -658,7 +659,7 @@ int http_open_ex(const char *url, const char *user, const char *pass, long long 
         break;
     }
     snprintf(out->url, sizeof(out->url), "%s", cur);
-    if (!t_quiet || ((out->status < 200 || out->status >= 300) && !(out->status == 401 && u.user[0]))) {
+    if (!MINE(t_quiet) || ((out->status < 200 || out->status >= 300) && !(out->status == 401 && u.user[0]))) {
         char lp[sizeof(u.path)];
         snprintf(lp, sizeof(lp), "%s", u.path);
         mask_query(lp, sizeof(lp));
@@ -669,7 +670,7 @@ int http_open_ex(const char *url, const char *user, const char *pass, long long 
         out->status = 0; /* (without an answer to the second request the 401 is not the result) */
         char auth[2048];
         if (strncasecmp(www, "Digest", 6) == 0) {
-            build_digest(www, t_method ? t_method : "GET", &u, auth, sizeof(auth));
+            build_digest(www, MINE(t_method) ? MINE(t_method) : "GET", &u, auth, sizeof(auth));
         } else {
             char up[160], enc[256];
             snprintf(up, sizeof(up), "%s:%s", u.user, u.pass);
@@ -679,11 +680,11 @@ int http_open_ex(const char *url, const char *user, const char *pass, long long 
         if (do_request(&u, auth, from, hook, out, NULL, 0) != 0) {
             return -1;
         }
-        if (!t_quiet || out->status < 200 || out->status >= 300)
+        if (!MINE(t_quiet) || out->status < 200 || out->status >= 300)
             mt_log("[http] with %s auth -> %d %s", strncasecmp(www, "Digest", 6) == 0 ? "Digest" : "Basic",
                    out->status, out->content_type);
     }
-    if (t_any && out->status >= 100) return 0; /* http_request: error responses too */
+    if (MINE(t_any) && out->status >= 100) return 0; /* http_request: error responses too */
     if (out->status < 200 || out->status >= 300 || (from > 0 && out->status != 206)) {
         if (from > 0 && out->status == 200) mt_log("[http] server ignores Range");
         hook_fd(hook, -1);

@@ -2,6 +2,7 @@
 #include "prefs.h"
 
 #include "log.h"
+#include "platform.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -10,14 +11,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-/* The settings file lives in /media/developer/temp: it is writable for everyone,
- * lies inside the app's jail and survives reinstalling. The app folder is no
- * place for it: ares-install replaces that folder (and on some TVs the app
- * cannot even create a file there). */
-#ifndef DATA_DIR
-#define DATA_DIR "/media/developer/temp/com.lsd.tvf"
-#endif
 
 static cJSON *g_root;
 static char g_path[512];
@@ -55,8 +48,8 @@ static cJSON *read_json(const char *path, int *exists) {
 }
 
 void prefs_init(const char *app_dir) {
-    if (mkdir(DATA_DIR, 0700) != 0 && errno != EEXIST) mt_log("[prefs] %s: %s", DATA_DIR, strerror(errno));
-    int data_dir = try_dir(DATA_DIR);
+    if (mkdir(TVF_DATA_DIR, 0700) != 0 && errno != EEXIST) mt_log("[prefs] %s: %s", TVF_DATA_DIR, strerror(errno));
+    int data_dir = try_dir(TVF_DATA_DIR);
     if (!data_dir && !try_dir(getenv("HOME")) && !try_dir(app_dir) && !try_dir("/tmp")) g_path[0] = 0;
     mt_log("[prefs] file %s (HOME=%s)", g_path[0] ? g_path : "NONE", getenv("HOME") ? getenv("HOME") : "-");
     int exists = 0;
@@ -118,6 +111,7 @@ void prefs_set(const char *key, cJSON *value) {
         ok = fsync(fd) == 0 && ok;
         ok = close(fd) == 0 && ok;
         if (ok && rename(tmp, g_path) == 0) {
+            TVF_PREFS_WRITTEN(g_path);
             free(s);
             return;
         }
