@@ -815,6 +815,8 @@
         try {
           var events = window.__tvfDash.MediaPlayer.events;
           a.dash = window.__tvfDash.MediaPlayer().create();
+          var keys = window.__tvfDrm && window.__tvfDrm.keys(v); // drm.js: after a PlayReady initiator
+          if (keys) a.dash.setProtectionData(keys);
           a.dash.on(events.ERROR, function (e) {
             if (id !== a.loadId) return;
             var error = e.error || {}, code = error.code, about = error.data || {};
@@ -837,6 +839,7 @@
           a.dash.attachTTMLRenderingDiv(a.ttml);
           place(el);
         } catch (e) {
+          console.log('TVF: dash.js: ' + e.message);
           fail(el, 2);
         }
       });
