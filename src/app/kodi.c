@@ -1457,6 +1457,9 @@ static cJSON *tvf_state(void) {
     cJSON *colors = cJSON_AddArrayToObject(o, "colors");
     for (int i = KODI_RED; i <= KODI_BLUE; i++)
         if (h.colors >> i & 1) cJSON_AddItemToArray(colors, cJSON_CreateString(names[i]));
+    cJSON *labels = cJSON_AddObjectToObject(o, "labels");
+    for (int i = KODI_RED; i <= KODI_BLUE; i++)
+        if (h.colors >> i & 1 && h.label[i][0]) cJSON_AddStringToObject(labels, names[i], h.label[i]);
     return r;
 }
 

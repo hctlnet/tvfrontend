@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- labelstest - open it in a browser: which labels res/hbbtv/labels.js finds in pages of different kinds, and where it must find none -->
+<html><head><meta charset="utf-8"><title>labelstest</title><style>
+body{margin:0;font:16px sans-serif}#p{position:absolute;left:0;top:0;width:1280px;height:720px;overflow:hidden}#p *{white-space:nowrap}
+.b{display:inline-block;width:20px;height:12px;margin:0 6px 0 30px}.x{position:absolute}#e{position:absolute;top:740px}</style></head>
+<body><div id="p"></div><pre id="e"></pre><script>
+var R = '#e60f44', G = '#3ec86f', Y = '#f8e11d', B = '#1e5ac8';
+function box(c, t, cls) { return '<span class="b ' + (cls || '') + '" style="' + (c ? 'background:' + c : '') + '"></span><span>' + t + '</span>'; }
+function at(x, y, s) { return '<div class="x" style="left:' + x + 'px;top:' + y + 'px">' + s + '</div>'; }
+function pic(colors) { // a sprite: one square of 20 px per colour, below one another
+  var c = document.createElement('canvas'), x = c.getContext('2d'); c.width = 20; c.height = 20 * colors.length;
+  colors.forEach(function (f, i) { x.fillStyle = f; x.fillRect(2, 20 * i + 4, 16, 12); }); return c.toDataURL(); }
+var S = pic([R, G, Y, B, '#777']);
+function part(i, t, y) { return at(100, y, '<div class="x" style="width:20px;height:20px;background:url(' + S + ') 0 ' + -20 * i + 'px"></div><span class="x" style="left:26px">' + t + '</span>'); }
+var N = [null, null, null, null], T = [
+  ['boxes in a line', at(400, 680, box(R, 'To TV') + box(G, 'Start') + box(Y, 'Back')), ['To TV', 'Start', 'Back', null]],
+  ['colour names without a colour', at(400, 680, box('', 'To TV', 'key keyRed') + box('', 'Start', 'key keyGreen')), ['To TV', 'Start', null, null]],
+  ['text in named elements', at(400, 680, '<span class="btn_red">Exit</span> <span class="btn_blue">Privacy</span>'), ['Exit', null, null, 'Privacy']],
+  ['parts of a picture, below one another', part(0, 'Start bar', 500) + part(3, 'From the start', 530), ['Start bar', null, null, 'From the start']],
+  ['two columns', at(60, 500, box(B, 'Restart')) + at(60, 530, box(R, 'Start bar')) + at(900, 560, box(G, 'Watch now')) + at(900, 590, box(Y, 'Keep')), ['Start bar', 'Watch now', 'Keep', 'Restart']],
+  ['text in pieces', at(400, 680, box(R, 'Back <b>to</b> <i>TV</i>') + box(G, 'Start')), ['Back to TV', 'Start', null, null]],
+  ['a square as a character', at(400, 680, '<span style="color:' + R + '">\u25a0</span> <span>Exit</span> &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; <span style="color:' + B + '">\u25a0</span> <span>Help</span>'), ['Exit', null, null, 'Help']],
+  ['one sign, name and colour', at(1000, 680, box(R, 'Hide', 'button__Red')), ['Hide', null, null, null]],
+  ['one sign in the picture behind the text', at(100, 620, '<div id="footer_redbutton" style="height:20px;padding-left:30px;background:url(' + S + ') no-repeat;overflow:hidden">Back to TV</div>'), ['Back to TV', null, null, null]],
+  ['in a frame', '<iframe class="x" style="left:200px;top:300px;width:900px;height:200px;border:0" srcdoc="' + ('<style>.b{display:inline-block;width:20px;height:12px;margin:0 6px 0 30px}</style>' + box(R, 'Exit') + box(G, 'Go')).replace(/"/g, "'") + '"></iframe>', ['Exit', 'Go', null, null]],
+  ['a named element within a named one', at(400, 680, '<div class="red" style="display:inline-block"><div class="red">Exit</div></div> <div class="green" style="display:inline-block"><div class="green">Go</div></div>'), ['Exit', 'Go', null, null]],
+  ['a colour that the page does not want', at(400, 680, box(R, 'Exit') + box(G, 'Go')), ['Exit', null, null, null], 1],
+  // no doubt is allowed
+  ['a badge', at(400, 100, '<span class="badge red" style="background:' + R + '">LIVE</span>'), N],
+  ['a dot', at(400, 100, box(R, 'LIVE', 'dot red')), N],
+  ['one coloured box', at(400, 680, box(R, 'Breaking news')), N],
+  ['one name', at(400, 680, box('', 'Red carpet', 'nav red')), N],
+  ['a legend with more colours', at(400, 680, box(R, 'News') + box(G, 'Sport') + box('#f80', 'Films')), N],
+  ['a list with dots', at(60, 500, box(R, 'One')) + at(60, 530, box(R, 'Two')) + at(60, 560, box(G, 'Three')), N],
+  ['signs without a text', at(60, 500, '<span class="b" style="background:' + R + '"></span>') + at(60, 530, '<span class="b" style="background:' + G + '"></span>'), N],
+  ['text left of the signs', at(400, 680, '<span>To TV</span><span class="b" style="margin:0 60px 0 6px;background:' + R + '"></span><span>Start</span><span class="b" style="margin:0 60px 0 6px;background:' + G + '"></span>'), N],
+  ['different sizes, not in a line', at(100, 100, '<span class="b" style="background:' + R + '"></span>Now') + at(700, 400, '<span class="b" style="width:30px;height:30px;background:' + G + '"></span>Later'), N],
+  ['hidden', '<div style="opacity:0">' + at(400, 680, box(R, 'Exit') + box(G, 'Go')) + '</div>', N],
+  ['two bars that do not agree', at(400, 640, box(R, 'Exit') + box(G, 'Go')) + at(400, 300, '<span class="k_red">Stop</span> <span class="k_green">Go</span>'), [null, 'Go', null, null]],
+  ['a name that is not the colour', at(400, 680, box(B, 'One', 'red') + box(G, 'Two')), [null, 'Two', null, 'One']],
+  ['long text', at(400, 680, box(R, 'A headline that is far longer than any label') + box(G, 'Go')), [null, 'Go', null, null]],
+  ['a word that only has a colour in it', at(400, 680, '<span class="credits">Cast</span> <span class="bluetooth">Radio</span> <span class="redaktion">Editors</span>'), N]
+], i = -1, bad = 0, out = [], f;
+// labelstest.html?file takes another one, e.g. as it is in the package
+fetch(location.search.slice(1) || '../res/hbbtv/labels.js').then(function (r) { return r.text(); }).then(function (s) { (0, eval)(s); f = window.__tvfLabels; next(); });
+function next() {
+  if (++i === T.length) { out.push(T.length + ' checks, ' + bad + ' failed'); document.getElementById('e').textContent = out.join('\n'); document.getElementById('p').innerHTML = ''; console.log(out.join('\n')); return; }
+  document.getElementById('p').innerHTML = T[i][1];
+  setTimeout(function () { f(15); setTimeout(function () {
+    var got = JSON.stringify(f(T[i][3] || 15)), want = JSON.stringify(T[i][2]);
+    if (got !== want) { bad++; out.push('FAILED ' + T[i][0] + '\n  got  ' + got + '\n  want ' + want); }
+    next();
+  }, 60); }, 60);
+}
+</script></body></html>

@@ -2896,6 +2896,7 @@ static int kodi_hbbtv_app(kodi_hbbtv *o) {
     o->page = o->tvf = o->colors = 0;
     for (int i = KODI_RED; i <= KODI_BLUE; i++)
         if (!tvf_overlay() && hbbweb_takes_color(one[i])) o->colors |= 1u << i;
+    hbbweb_labels(o->colors, o->label);
     for (int i = 0; i < KODI_KEY_GROUPS; i++) {
         if (tvf_overlay()) o->tvf |= 1u << i;
         else if (one[i] == KEY_RED ? hbbweb_takes_red() : hbbweb_takes(one[i])) o->page |= 1u << i;
@@ -3491,6 +3492,7 @@ int main(int argc, char *argv[]) {
         snprintf(hc.media_js, sizeof(hc.media_js), "%s/hbbtv/media.js", res);
         snprintf(hc.drm_js, sizeof(hc.drm_js), "%s/hbbtv/drm.js", res);
         snprintf(hc.ttml_js, sizeof(hc.ttml_js), "%s/hbbtv/ttml.js", res);
+        snprintf(hc.labels_js, sizeof(hc.labels_js), "%s/hbbtv/labels.js", res);
         /* country egress (rules as in the HbbTV gateway, but in TVF): for all
          * requests from TVF, WebKit (proxy = relay) and - via the
          * relay - for the media server's videos */

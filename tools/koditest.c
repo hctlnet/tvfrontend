@@ -194,18 +194,21 @@ int main(void) {
     app.page = 1u << KODI_RED;
     app.tvf = (1u << KODI_KEY_GROUPS) - 1;
     app.colors = 1u << KODI_RED | 1u << KODI_GREEN | 1u << KODI_BLUE;
+    snprintf(app.label[0], sizeof(app.label[0]), "Back to \"TV\"");
+    snprintf(app.label[2], sizeof(app.label[2]), "Yellow is not the page's");
+    snprintf(app.label[3], sizeof(app.label[3]), "Men\xC3\xBC");
     is("hint of an app", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":false,\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"keys\":[\"red\"],"
-       "\"tvf\":[\"green\",\"yellow\",\"blue\",\"navigation\",\"numeric\",\"info\",\"vcr\"],\"colors\":[\"red\",\"green\",\"blue\"]}}");
+       "\"tvf\":[\"green\",\"yellow\",\"blue\",\"navigation\",\"numeric\",\"info\",\"vcr\"],\"colors\":[\"red\",\"green\",\"blue\"],\"labels\":{\"red\":\"Back to \\\"TV\\\"\",\"blue\":\"Men\xC3\xBC\"}}}");
     snprintf(app.title, sizeof(app.title), "Media library");
     app.page = 1u << KODI_NAVIGATION | 1u << KODI_VCR;
     app.tvf = 1u << KODI_INFO;
     app.colors = 0;
     is("app with a name", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":false,\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\","
-       "\"keys\":[\"navigation\",\"vcr\"],\"tvf\":[\"info\"],\"colors\":[]}}");
+       "\"keys\":[\"navigation\",\"vcr\"],\"tvf\":[\"info\"],\"colors\":[],\"labels\":{}}}");
     ttx_on = 1;
     is("teletext over the app", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":{\"page\":\"100\",\"keys\":{\"red\":{\"page\":\"101\",\"label\":\"Index\"},"
        "\"green\":{\"page\":\"300\",\"label\":\"\\\"A\xC3\x84\\\"\"},\"yellow\":{\"page\":\"110\"},\"blue\":{\"action\":\"close\"}}},"
-       "\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\",\"keys\":[\"navigation\",\"vcr\"],\"tvf\":[\"info\"],\"colors\":[]}}");
+       "\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\",\"keys\":[\"navigation\",\"vcr\"],\"tvf\":[\"info\"],\"colors\":[],\"labels\":{}}}");
     memset(ttx.key, 0, sizeof(ttx.key));
     app_on = 0;
     is("teletext without pages for the keys", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":{\"page\":\"100\",\"keys\":{\"red\":{\"action\":\"prev\"},"

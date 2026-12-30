@@ -587,7 +587,8 @@ HbbTV app is on the screen. Without them `teletext` is `false` and `hbbtv` is `n
                            "yellow": {"page": "110"}, "blue": {"action": "close"}}},
      "hbbtv": {"url": "http://…/index.html", "title": "…", "keys": ["red"],
                "tvf": ["green", "yellow", "blue", "navigation", "numeric", "info", "vcr"],
-               "colors": ["red", "green", "blue"]}}
+               "colors": ["red", "green", "blue"],
+               "labels": {"red": "Back to TV", "green": "Start"}}}
 
 Open teletext takes all keys, also from an HbbTV app behind it. `page` is the page on the screen. A
 colour key leads to the `page` that the broadcaster has set for it; `label` is its text in the last row,
@@ -601,7 +602,11 @@ out if it has none). A key of a group in `keys` goes to the page if it is presse
 itself acts on those in `tvf`; one that is in neither does nothing. `colors` are the colour keys that
 the page takes from the actions `hbbtv.red`, `hbbtv.green`, `hbbtv.yellow` and `hbbtv.blue` of
 `Input.ExecuteAction`. These never act on TVF, and they reach the page before Red has given it the
-keys, too; afterwards the app is open as with Red. A remote can ask every few seconds: the call is
+keys, too; afterwards the app is open as with Red. `labels` is what the page writes next to them.
+HbbTV has no such labels: `res/hbbtv/labels.js` reads them from the visible page, without rules for single
+broadcasters, and leaves out what it is not sure of. A label that the page shows as a picture cannot be read.
+TVF looks at the page about once a second, and only while a remote keeps asking (10 s after the last
+call it stops), so they are missing in the first answer. A remote can ask every few seconds: the call is
 not logged and does not bring TVF to the front.
 
 Home Assistant uses the same interface (Kodi integration, or plain JSON-RPC over
@@ -810,6 +815,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `tools/rdstest.c` | Check the RDS part on a PC: label, TP/TA and slides of the RDS streams of a TS file |
 | `tools/tatest.c` | Check when a traffic announcement switches the station and back (`src/app/ta.c`) |
 | `tools/relaytest.c` | Check on a PC what the relay hands out, to whom, and where an answer ends (`src/net/relay.c`) |
+| `tools/labelstest.html` | Check in a browser which labels of colour keys `res/hbbtv/labels.js` finds in a page (serve the repository over HTTP) |
 | `tools/ttxtest.c` | Check on a PC what the coloured keys of teletext are called (`src/core/ttxdec.c`) |
 | `tools/koditest.c` | Check on a PC the sound tracks, the subtitles and `TVF.GetState` over the Kodi interface (`src/app/kodi.c`) |
 | `tools/mpdtimetest.c` | Check on a PC which DASH manifests get a start time (`src/net/mpdtime.c`) |

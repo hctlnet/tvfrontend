@@ -68,6 +68,7 @@ typedef struct {
     char media_js[600];   /* res/hbbtv/media.js: the page's <video> -> TVF (hbbmedia.c) */
     char drm_js[600];     /* res/hbbtv/drm.js: OIPF DRM agent -> LG's PlayReady (hbbdrm.c) */
     char ttml_js[600];    /* res/hbbtv/ttml.js: subtitle documents (EBU-TT-D) */
+    char labels_js[600];  /* res/hbbtv/labels.js: what the page writes next to its colour keys */
     char media_sock[64];  /* media server for WebKit's player (webmedia.c); "" = it does not run */
     hbbweb_player player;
     int uhd;              /* UHD panel (HEVC up to 2160p): the capabilities name the HEVC
@@ -111,6 +112,10 @@ int hbbweb_color(int key);
 
 /* the visible app: the address of its page and its name ("" = unknown). 0 = none is visible */
 int hbbweb_app(const char **url, const char **name);
+
+/* What that page writes next to its red, green, yellow and blue key (UTF-8), "" = not known. keys: which of them
+ * are asked for, bits 0 to 3. TVF only looks at the page while somebody keeps asking: the first answer is empty */
+void hbbweb_labels(unsigned keys, char out[4][128]);
 
 /* the app is visible and has the keys (hbbweb_set_keys_first) */
 int hbbweb_active(void);
