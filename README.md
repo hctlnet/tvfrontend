@@ -210,22 +210,18 @@ In TVF **hold the red key** (a long press) for the settings page: *Search for se
 left/right picks a server found), or enter the server address yourself, then user and password.
 Press *Save and restart*.
 
-### 5. HbbTV (optional)
+### 5. HbbTV
 
-HbbTV runs in a separate browser add-on package, `com.lsd.tvf.web` (large, ~120 MB), built from the
-[wpe-webos](https://github.com/hctlnet/wpe-webos) project:
+The browser for HbbTV, built from the [wpe-webos](https://github.com/hctlnet/wpe-webos) project, is part of
+the package, so there is nothing else to install. It is what makes the package large: about 65 MB, and
+135 MB on the TV.
 
-    ares-install -d tv com.lsd.tvf.web_<version>_all.ipk
-
-Without it TVF works as usual, only the red button does nothing.
-
-The add-on plays the videos of the HbbTV pages itself, the protected ones with the TV's Widevine. If a TV
+The browser plays the videos of the HbbTV pages itself, the protected ones with the TV's Widevine. If a TV
 has no Widevine library that fits, TVF uses the TV's own player instead. Should videos not play on your
-TV, try the other player: *Settings → HbbTV → Videos*. Update the add-on together with TVF.
+TV, try the other player: *Settings → HbbTV → Videos*.
 
-The add-on ("TVF WebKit") is no app of its own: TVF starts it when a channel has an HbbTV app. It is
-hidden on purpose, so it appears in no app list on the TV, and `ares-install -l` does not list it
-either. To remove it:
+Until TVF 1.1 the browser was a package of its own, "TVF WebKit". TVF no longer needs it, and removing it
+frees 130 MB on the TV:
 
     ares-install -d tv -r com.lsd.tvf.web
 
@@ -271,7 +267,11 @@ TVF is cross-compiled for the TV with the webOS buildroot toolchain.
        git clone --recurse-submodules https://github.com/hctlnet/tvfrontend.git
        cd tvfrontend
        ./build.sh        # -> build/tvf
-       ./package.sh      # -> com.lsd.tvf_<version>_arm.ipk
+       ./package.sh <bundle>   # -> com.lsd.tvf_<version>_arm.ipk
+
+   `<bundle>` is the browser for HbbTV, a directory that [wpe-webos](https://github.com/hctlnet/wpe-webos)
+   builds, or `usr/palm/applications/com.lsd.tvf/web` from a released package (`ar x`, then `tar xf
+   data.tar.gz`). Without it you get a small package that does all but HbbTV.
 
 Optional settings (default server, build options, HbbTV network rules) are described in
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
@@ -342,8 +342,8 @@ Changed values show in another colour until they are saved. Skins and sizes are 
   tvheadend that announces itself via Avahi (in Docker only with host networking).
 - **Nothing happens after `ares-launch`**: the app is already running – close it first
   (`ares-launch -d tv --close com.lsd.tvf`).
-- **"TVF WebKit" is installed but in no app list**: that is the hidden HbbTV add-on, see
-  [HbbTV](#5-hbbtv-optional) for what it is and how to remove it.
+- **"TVF WebKit" is still installed**: that is the hidden browser add-on of TVF 1.1 and older, see
+  [HbbTV](#5-hbbtv) for how to remove it.
 - **A log without SSH**: `ares-launch -d tv com.lsd.tvf -p '{"log":"<PC IP>:5555"}'`, then on the PC
   `socat -u UDP-RECV:5555 -`.
 

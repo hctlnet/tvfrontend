@@ -2683,9 +2683,9 @@ static void res_dir_of_exe(char *out, size_t n) {
 }
 
 /* WebKit bundle (tvf-web): a remembered path (launch parameter webBundle), otherwise
- * - also with "auto" or if the remembered one lacks run.sh - the package
- * com.lsd.tvf.web next to TVF (package-web.sh), otherwise the old location on the
- * developer partition */
+ * - also with "auto" or if the remembered one lacks run.sh - the directory web next to
+ * the program (package.sh), otherwise the package com.lsd.tvf.web next to TVF, in which
+ * it came until TVF 1.1, otherwise the old location on the developer partition */
 #define WEB_BUNDLE_TEMP "/media/developer/temp/tvf-web-sdk/tvf-web-sdk-armhf"
 static void web_bundle(const char *res, const char *want, char *out, size_t n) {
     char run[600];
@@ -2698,12 +2698,12 @@ static void web_bundle(const char *res, const char *want, char *out, size_t n) {
         }
         mt_log("[app] WebKit bundle %s missing", want);
     }
-    const char *dir = TVF_WEB_DIR;
-    if (dir) {
-        const char *end = strrchr(res, '/'); /* res = <where the program is>/res */
-        snprintf(out, n, "%.*s/%s", end ? (int) (end - res) : 0, res, dir);
-        snprintf(run, sizeof(run), "%.500s/features", out); /* what the browser can do */
-        mt_log("[app] WebKit bundle %s%s", out, access(run, R_OK) == 0 ? "" : " missing: no HbbTV");
+    const char *end = strrchr(res, '/'); /* res = <where the program is>/res */
+    snprintf(out, n, "%.*s/web", end ? (int) (end - res) : 0, res);
+    snprintf(run, sizeof(run), "%.500s/features", out); /* what the browser can do */
+    int there = access(run, R_OK) == 0;
+    if (there || !TVF_WEB_PACKAGE) {
+        mt_log("[app] WebKit bundle %s%s", out, there ? "" : " missing: no HbbTV");
         return;
     }
     /* res = <Apps>/com.lsd.tvf/res -> <Apps>/com.lsd.tvf.web/bundle */
@@ -3404,9 +3404,8 @@ int main(int argc, char *argv[]) {
     player_set_pmt_request(app.pl, on_pmt_request, NULL);
 #endif
     {
-        /* HbbTV in our own renderer: WebKit bundle from its own package
-         * com.lsd.tvf.web (too big for TVF's IPK) or a remembered path
-         * (web_bundle), data on the developer partition. Egress via
+        /* HbbTV in our own renderer: WebKit bundle next to the program or at a
+         * remembered path (web_bundle), data on the developer partition. Egress via
          * TVF's relay according to the country rules (egress.json) */
         hbbweb_cfg hc;
         memset(&hc, 0, sizeof(hc));
