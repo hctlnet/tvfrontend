@@ -172,3 +172,32 @@ const char *i18n_language_name(const char *code) {
         if (!strcmp(names[i][0], code)) return names[i][1];
     return code;
 }
+
+const char *i18n_tr_in(const char *lang, const char *msgid, const char **used) {
+    static char code[16]; /* the last other language that was asked for, */
+    static cJSON *doc;    /* its texts, */
+    static int there;     /* and whether there is such a language */
+    if (used) *used = g_lang;
+    if (!lang || !lang[0] || strlen(lang) >= sizeof(code) || !strcmp(lang, g_lang)) return tr(msgid);
+    if (strcmp(lang, code)) {
+        const char *l[32];
+        int n = i18n_languages(l, 32);
+        snprintf(code, sizeof(code), "%s", lang);
+        cJSON_Delete(doc); /* (texts returned before are gone) */
+        doc = NULL;
+        there = 0;
+        for (int i = 0; i < n; i++) there |= !strcmp(l[i], code);
+        if (there) { /* (only then is it part of a path) */
+            char path[600];
+            size_t len = 0;
+            snprintf(path, sizeof(path), "%s/lang/%s.json", g_res, code);
+            char *txt = read_file(path, &len); /* there is none for "en" */
+            doc = txt ? cJSON_ParseWithLength(txt, len) : NULL;
+            free(txt);
+        }
+    }
+    if (!there) return tr(msgid);
+    if (used) *used = code;
+    const cJSON *e = cJSON_GetObjectItemCaseSensitive(doc, msgid);
+    return cJSON_IsString(e) && e->valuestring[0] ? e->valuestring : msgid;
+}

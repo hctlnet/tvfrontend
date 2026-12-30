@@ -547,8 +547,9 @@ static void looks_preview(const item *t) {
             skin_select(items[i].key + sizeof(SKIN_KEY), strcmp(items[i].value, "auto") ? items[i].value : "");
 }
 
-static void save(void) {
-    int n = 0, other = 0; /* changed; of them not seen at once */
+/* stores the values that were changed; returns how many of them do not take effect while TVF runs */
+static int store(void) {
+    int n = 0, other = 0;
     const char *fixed = "";
     for (int i = 0; i < nitems; i++)
         if (items[i].key && !strcmp(items[i].key, EGRESS_PROXY)) fixed = items[i].value;
@@ -581,9 +582,93 @@ static void save(void) {
         }
     }
     mt_log("[settings] saved, %d changed", n);
+    return other;
+}
+
+static void save(void) {
+    int other = store();
     settings_close(); /* (a skin or a size takes effect as TVF runs) */
     if (other && act.restart) act.restart();
 }
+
+/* ---- the choices for a remote ---- */
+
+static int restart_due;
+
+/* the fixed proxy is only a choice where its address is already there: it has to be typed */
+static int offered(const item *t, int k) {
+    if (strcmp(t->key, "hbbtv.egress") || strcmp(t->vals[k], "proxy")) return 1;
+    return !strcmp(t->orig, "proxy");
+}
+
+cJSON *settings_get(const char *lang) {
+    const char *used, *section = NULL;
+    cJSON *r = cJSON_CreateObject(), *list = NULL;
+    if (!vis) build_items(); /* else the page is being used: what it showed when it opened */
+    i18n_tr_in(lang, "", &used);
+    cJSON_AddStringToObject(r, "language", used);
+    cJSON_AddBoolToObject(r, "restart", restart_due);
+    cJSON *secs = cJSON_AddArrayToObject(r, "sections");
+    for (int i = 0; i < nitems; i++) {
+        const item *t = &items[i];
+        if (t->type == T_HEADER) section = t->label, list = NULL;
+        if (t->type != T_CHOICE) continue;
+        if (!list) {
+            cJSON *s = cJSON_CreateObject();
+            cJSON_AddItemToArray(secs, s);
+            cJSON_AddStringToObject(s, "name", i18n_tr_in(lang, section, NULL));
+            list = cJSON_AddArrayToObject(s, "settings");
+        }
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddItemToArray(list, o);
+        cJSON_AddStringToObject(o, "key", t->key);
+        cJSON_AddStringToObject(o, "name", i18n_tr_in(lang, t->label, NULL));
+        cJSON_AddStringToObject(o, "value", t->orig);
+        cJSON_AddBoolToObject(o, "live", t->live);
+        cJSON *opts = cJSON_AddArrayToObject(o, "options");
+        for (int k = 0; k < t->nopts; k++) {
+            if (!offered(t, k)) continue;
+            cJSON *p = cJSON_CreateObject();
+            cJSON_AddItemToArray(opts, p);
+            cJSON_AddStringToObject(p, "value", t->vals[k]);
+            cJSON_AddStringToObject(p, "name", t->native && k ? t->labels[k] : i18n_tr_in(lang, t->labels[k], NULL));
+        }
+    }
+    return r;
+}
+
+int settings_set(const cJSON *values, char *err, size_t n) {
+    int live = 0;
+    if (vis) {
+        snprintf(err, n, "The settings are open on the TV");
+        return -1;
+    }
+    build_items();
+    const cJSON *v;
+    cJSON_ArrayForEach(v, values) {
+        item *t = NULL;
+        int k = -1;
+        for (int i = 0; i < nitems; i++)
+            if (items[i].type == T_CHOICE && v->string && !strcmp(items[i].key, v->string)) t = &items[i];
+        for (int i = 0; t && cJSON_IsString(v) && i < t->nopts; i++)
+            if (!strcmp(t->vals[i], v->valuestring) && offered(t, i)) k = i;
+        if (k < 0) {
+            snprintf(err, n, t ? "%.60s has no such value" : "There is no setting %.60s", v->string ? v->string : "");
+            return -1;
+        }
+        snprintf(t->value, sizeof(t->value), "%s", t->vals[k]);
+    }
+    for (int i = 0; i < nitems; i++)
+        if (items[i].type == T_CHOICE && strcmp(items[i].value, items[i].orig)) {
+            mt_log("[settings] %s: %s (remote)", items[i].key, items[i].value);
+            live |= items[i].live;
+        }
+    if (store()) restart_due = 1;
+    if (live) settings_looks_apply();
+    return 0;
+}
+
+int settings_restart_due(void) { return restart_due; }
 
 /* ---- a choice with the guide in view ---- */
 

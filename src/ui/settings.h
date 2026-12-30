@@ -10,6 +10,8 @@
  */
 #pragma once
 
+#include "cJSON.h"
+
 #include <stddef.h>
 
 typedef struct {
@@ -54,6 +56,16 @@ int settings_visible(void);
 /* the page that act.reception opened is closed: this one is in view again */
 void settings_return(void);
 int settings_looking(void); /* the guide is in view for a choice (act.guide): it stays open */
+
+/* ---- the choices of the page for a remote (kodi.h) ----
+ * Without what has to be typed: addresses, ports and logins, with which TVF could lose its server or the remote.
+ * settings_get: {language, restart, sections: [{name, settings: [{key, name, value, live, options: [{value, name}]}]}]},
+ * the names in the language lang (NULL or unknown: that of TVF).
+ * settings_set: stores values ({key: value}), all or none of them: 0 = stored, -1 = not, err says why. Those that are
+ * live take effect at once. settings_restart_due: another one that was stored waits for the next start of TVF */
+cJSON *settings_get(const char *lang);
+int settings_set(const cJSON *values, char *err, size_t n);
+int settings_restart_due(void);
 
 /* keys (app_key from keys.h); open: consumes everything, also repeats of
  * the arrow keys */

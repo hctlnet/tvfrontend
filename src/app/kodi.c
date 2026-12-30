@@ -1463,6 +1463,18 @@ static cJSON *tvf_state(void) {
     return r;
 }
 
+static cJSON *set_settings(const cJSON *params, rpc_err *e) {
+    static const char *const restart[] = {"no", "due", "now"};
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(params, "values");
+    char err[120] = "";
+    if (v && !cJSON_IsObject(v)) return fail(e, -32602, "values is not an object");
+    int r = act.set(v, cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(params, "restart")), err, sizeof(err));
+    if (r < 0) return fail(e, -32602, err);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "restart", restart[r]);
+    return o;
+}
+
 static cJSON *player_properties(const cJSON *params) {
     uint32_t rnum = 0;
     double pos = 0, dur = 0;
@@ -1693,7 +1705,7 @@ static cJSON *introspect(void) {
         "JSONRPC.Ping", "JSONRPC.Version", "JSONRPC.GetConfiguration", "JSONRPC.Introspect", "JSONRPC.Permission",
         "Application.GetProperties", "Player.GetActivePlayers", "Player.GetProperties", "Player.GetItem",
         "Player.Open", "Player.GoTo", "Player.Stop", "Player.PlayPause", "Player.SetSpeed", "Player.Seek",
-        "Player.SetAudioStream", "Player.SetSubtitle", "TVF.GetState",
+        "Player.SetAudioStream", "Player.SetSubtitle", "TVF.GetState", "TVF.GetSettings", "TVF.SetSettings",
         "PVR.GetChannelGroups", "PVR.GetChannels", "PVR.GetChannelDetails", "PVR.GetBroadcasts",
         "PVR.GetBroadcastDetails", "PVR.GetRecordings", "PVR.GetRecordingDetails", "PVR.GetTimers",
         "PVR.GetTimerDetails", "PVR.AddTimer", "PVR.DeleteTimer", "PVR.ToggleTimer", "PVR.Record",
@@ -1786,6 +1798,8 @@ static cJSON *dispatch(const char *m, const cJSON *p, rpc_err *e) {
     if (!strcmp(m, "Player.SetAudioStream")) return choose_track(p, 0, e);
     if (!strcmp(m, "Player.SetSubtitle")) return choose_track(p, 1, e);
     if (!strcmp(m, "TVF.GetState")) return tvf_state();
+    if (!strcmp(m, "TVF.GetSettings")) return act.settings(pstr(p, "language"));
+    if (!strcmp(m, "TVF.SetSettings")) return set_settings(p, e);
     if (!strcmp(m, "Playlist.GetItems")) return empty_list("items");
     if (!strcmp(m, "Playlist.GetPlaylists"))
         return cJSON_Parse("[{\"playlistid\":0,\"type\":\"audio\"},{\"playlistid\":1,\"type\":\"video\"},"
@@ -1861,8 +1875,8 @@ static int read_only(const char *m) {
            !strcmp(m, "JSONRPC.Introspect");
 }
 
-/* there was a request other than TVF.GetState. A phone asks for that all the time, which is no reason for
- * TVF to come to the front */
+/* there was a request other than those of TVF itself. A phone asks for its state all the time, which is no reason
+ * for TVF to come to the front */
 static int asked;
 
 static cJSON *handle_one(cJSON *req, uint32_t cid, int tcp, int ro, int batch) {
@@ -1871,7 +1885,7 @@ static cJSON *handle_one(cJSON *req, uint32_t cid, int tcp, int ro, int batch) {
     cJSON *params = cJSON_GetObjectItemCaseSensitive(req, "params");
     if (cJSON_IsObject(params)) tidy_properties(params);
     int state = !strcmp(method, "TVF.GetState");
-    if (!state) asked = 1;
+    if (strncmp(method, "TVF.", 4)) asked = 1;
     if (!state && strcmp(method, "JSONRPC.Ping") && strncmp(method, "Player.GetProperties", 20) &&
         strcmp(method, "Player.GetActivePlayers"))
         mt_log("[kodi] %s", method);

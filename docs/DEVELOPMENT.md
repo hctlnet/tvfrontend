@@ -609,6 +609,27 @@ TVF looks at the page about once a second, and only while a remote keeps asking 
 call it stops), so they are missing in the first answer. A remote can ask every few seconds: the call is
 not logged and does not bring TVF to the front.
 
+`TVF.GetSettings` and `TVF.SetSettings` are for a settings page on the remote. The first returns the
+choices of TVF's own page, so that a new one appears there by itself:
+
+    {"language": "de", "restart": false,
+     "sections": [{"name": "Allgemein",
+                   "settings": [{"key": "keys.layout", "name": "Tastenbelegung", "value": "classic", "live": false,
+                                 "options": [{"value": "classic", "name": "Standard"},
+                                             {"value": "hbbtv", "name": "HbbTV zuerst"}]}]}]}
+
+The names are in the language that the parameter `language` asks for (`"de"`, `"en"`), or in that of TVF if there
+is no such translation; `language` in the reply says which. A `value` that somebody has written into the
+preferences file may be missing in `options`. What has to be typed is not there: addresses, ports and logins, with
+which TVF could lose its server or the remote. The fixed proxy is only offered while it is in use.
+
+`TVF.SetSettings` takes `{"values": {"keys.layout": "hbbtv"}, "restart": true}`. It stores all values, or none
+if one of them is wrong (error -32602, also while the settings are open on the TV). Settings with
+`"live": true` take effect at once, the others when TVF starts the next time. The reply tells about
+that: `{"restart": "no"}` nothing waits for it, `"due"` something does, `"now"` TVF starts again half a second later.
+It only does so with `"restart": true`, and never in the background, where it would come to the front. Until then
+`restart` in `TVF.GetSettings` is `true`, and a call without `values` can restart TVF later.
+
 Home Assistant uses the same interface (Kodi integration, or plain JSON-RPC over
 HTTP): `Player.Open` with `{"item":{"channelid":<channel number>}}` switches
 channels and brings TVF to the front, `Player.Stop`, `Input.*` and the other calls

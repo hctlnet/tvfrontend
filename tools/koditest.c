@@ -92,6 +92,22 @@ static int teletext(kodi_teletext *o) {
     return ttx_on;
 }
 
+static cJSON *settings(const char *lang) {
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddStringToObject(r, "language", lang);
+    return r;
+}
+static int set(const cJSON *values, int restart, char *err, size_t n) {
+    char *s = values ? cJSON_PrintUnformatted(values) : NULL;
+    snprintf(did, sizeof(did), "set %.100s", s ? s : "nothing");
+    free(s);
+    if (cJSON_GetObjectItem(values, "bad")) {
+        snprintf(err, n, "There is no setting bad");
+        return -1;
+    }
+    return !cJSON_GetArraySize(values) ? KODI_RESTART_NO : restart ? KODI_RESTART_NOW : KODI_RESTART_DUE;
+}
+
 /* ---- client ---- */
 
 static int port;
@@ -144,7 +160,7 @@ static void does(const char *what, const char *method, const char *params, const
 }
 
 int main(void) {
-    static const kodi_actions a = {channel, live_paused, tune, step, stop, key, request, front, tracks, choose, hbbtv, page_key, teletext, teletext_key};
+    static const kodi_actions a = {channel, live_paused, tune, step, stop, key, request, front, tracks, choose, hbbtv, page_key, teletext, teletext_key, settings, set};
     kodi_cfg c = {.name = "TVF"};
     for (port = 18080; port < 18180; port++) {
         c.http_port = port;
@@ -186,6 +202,17 @@ int main(void) {
     does("only colours go to the page this way", "Input.ExecuteAction", "{\"action\":\"hbbtv.up\"}", "\"OK\"", "");
     does("teletext", "Input.ExecuteAction", "{\"action\":\"teletext\"}", "\"OK\"", "teletext");
     does("no key for the page", "Input.ExecuteAction", "{\"action\":\"hbbtv.\"}", "\"OK\"", "");
+
+    requests = 0;
+    is("settings", call("TVF.GetSettings", "{\"language\":\"de\"}"), "{\"language\":\"de\"}");
+    is("settings without a language", call("TVF.GetSettings", "{}"), "{\"language\":\"\"}");
+    does("store settings", "TVF.SetSettings", "{\"values\":{\"ui.lang\":\"en\"}}", "{\"restart\":\"due\"}", "set {\"ui.lang\":\"en\"}");
+    does("and restart", "TVF.SetSettings", "{\"values\":{\"ui.lang\":\"en\"},\"restart\":true}", "{\"restart\":\"now\"}", "set {\"ui.lang\":\"en\"}");
+    does("no values", "TVF.SetSettings", "{\"restart\":true}", "{\"restart\":\"no\"}", "set nothing");
+    does("values that are none", "TVF.SetSettings", "{\"values\":[1]}", "error -32602", "");
+    does("a setting that is not there", "TVF.SetSettings", "{\"values\":{\"bad\":\"1\"}}", "error -32602", "set {\"bad\":\"1\"}");
+    snprintf(want[0], sizeof(want[0]), "%d", requests);
+    is("the settings do not bring TVF to the front", want[0], "0");
 
     requests = logged = 0;
     is("no app", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":false,\"hbbtv\":null}");
