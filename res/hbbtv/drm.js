@@ -72,12 +72,39 @@
     });
   }
 
+  /*
+   * A renderer that has PlayReady for EME (__HBBTV_FWD.playready) needs no DRM service: the initiator only names the
+   * licence server, and the dash.js that plays the DASH streams of A/V objects and of <video> gets the licence there.
+   */
+  var OWN = !!(window.__HBBTV_FWD && window.__HBBTV_FWD.playready), licence = null;
+  function initiator(type, msg) { // gives the resultCode
+    var doc, url, custom;
+    if (!/playready\.initiator/i.test(type)) return 3; // unknown MIME type
+    doc = new DOMParser().parseFromString(msg, 'text/xml');
+    if (doc.getElementsByTagName('parsererror').length) return 2; // cannot be processed
+    url = doc.getElementsByTagNameNS('*', 'LA_URL')[0];
+    custom = doc.getElementsByTagNameNS('*', 'CustomData')[0];
+    if (custom && custom.textContent.trim()) console.log('[drm] CustomData of the initiator: EME has no way for it');
+    // without an address the one in the stream counts
+    licence = { priority: 0, videoRobustness: '2000', audioRobustness: '2000' };
+    if (url && url.textContent.trim()) licence.serverURL = url.textContent.trim();
+    console.log('[drm] PlayReady initiator' + (licence.serverURL ? '' : ' without an address') + ': licence by EME');
+    return 0;
+  }
+  // for setProtectionData() of dash.js, null = nothing from an initiator, or the page has a CDM of its own there
+  D.keys = function (v) { return licence && !(v && v.mediaKeys) ? { 'com.microsoft.playready': licence } : null; };
+
   proto.sendDRMMessage = function (msgType, msg, systemId) {
     var id = ++D.seq + MARK;
     var sid = String(systemId);
     if (sid !== PR) {
       // PlayReady only: 5 = unknown DRM system
       fire(this, 'DRMMessageResult', { msgID: id, resultMsg: '', resultCode: 5 }, [id, '', 5]);
+      return id;
+    }
+    if (OWN) {
+      var code = initiator(String(msgType), String(msg));
+      fire(this, 'DRMMessageResult', { msgID: id, resultMsg: '', resultCode: code }, [id, '', code]);
       return id;
     }
     D.pending[id] = this;

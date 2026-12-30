@@ -801,7 +801,8 @@ DRMSystemID as PlayReady-capable), and Joyn gets its switch `__dev-drm-widevine`
 
 Without EME, protected videos play through LG's own player: the page hands its
 license address to the OIPF DRM agent, and the TV's PlayReady client fetches the license through the relay
-(`src/app/hbbdrm.c`, `res/hbbtv/drm.js`). Two things are needed for ORF ON. A list on ORF's server names the
+(`src/app/hbbdrm.c`, `res/hbbtv/drm.js`). Where the browser itself has PlayReady (never on webOS),
+`drm.js` gives that address to EME instead, and no native player takes part. Two things are needed for ORF ON. A list on ORF's server names the
 devices that may play protected videos in each of the app's two players, and it rules out the HbbTV player for
 LG TVs that report HbbTV/1.5 or newer, as TVF does; `drm.js` allows it. And the PlayReady client of webOS 4
 leaves `&amp;` in the license address, which the relay turns back into `&`. ORF's live section stays closed

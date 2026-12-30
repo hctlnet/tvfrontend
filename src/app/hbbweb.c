@@ -452,6 +452,7 @@ static char *user_script(const hbb_app *app) {
     if (dash[0]) cJSON_AddStringToObject(fwd, "dash", dash);
     if (g_hole) cJSON_AddTrueToObject(fwd, "hole"); /* media.js: hole via the tvf-hole attribute */
     if (g_native && g_eme) cJSON_AddTrueToObject(fwd, "eme"); /* drm.js: capabilities */
+    if (g_native && cdm_supported("com.microsoft.playready")) cJSON_AddTrueToObject(fwd, "playready"); /* its DRM agent */
     /* WebKit plays itself: media.js does not rewire anything globally, only A/V objects
      * after a PlayReady initiator of the DRM agent (drm.js) - only LG's pipeline
      * with the DRM client (hbbmedia.c) can handle those */
