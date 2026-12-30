@@ -28,6 +28,15 @@ typedef struct {
     /* what a key does if it comes now, one bit per kodi_key_group: goes to the page, or TVF acts on it */
     unsigned page, tvf;
 } kodi_hbbtv;
+
+/* the teletext that is on the screen */
+typedef struct {
+    char page[4];
+    struct {
+        char page[4];    /* where the key leads, "" = the broadcaster has set no page: TVF's own meaning */
+        char label[128]; /* "" = unknown */
+    } key[4];            /* red, green, yellow, blue */
+} kodi_teletext;
 enum kodi_key_group {
     KODI_RED,
     KODI_GREEN,
@@ -53,6 +62,7 @@ typedef struct {
     int (*tracks)(int subs, kodi_track *out, int max, int *current);
     int (*choose)(int subs, int i); /* one of them, subtitles: -1 = off. 0 = there is no such */
     int (*hbbtv)(kodi_hbbtv *out);  /* 0 = no app is on the screen */
+    int (*teletext)(kodi_teletext *out); /* 0 = it is not open */
 } kodi_actions;
 
 typedef struct {

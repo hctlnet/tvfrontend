@@ -1424,8 +1424,23 @@ static cJSON *choose_track(const cJSON *params, int subs, rpc_err *e) {
 static cJSON *tvf_state(void) {
     static const char *const names[KODI_KEY_GROUPS] = {"red",        "green",   "yellow", "blue",
                                                        "navigation", "numeric", "info",   "vcr"};
+    static const char *const own[4] = {"prev", "next", "index", "close"};
     static kodi_hbbtv h;
+    static kodi_teletext t;
     cJSON *r = cJSON_CreateObject();
+    if (act.teletext(&t)) {
+        cJSON *o = cJSON_AddObjectToObject(r, "teletext");
+        cJSON_AddStringToObject(o, "page", t.page);
+        o = cJSON_AddObjectToObject(o, "keys");
+        for (int i = 0; i < 4; i++) {
+            cJSON *k = cJSON_AddObjectToObject(o, names[i]);
+            if (t.key[i].page[0]) cJSON_AddStringToObject(k, "page", t.key[i].page);
+            else cJSON_AddStringToObject(k, "action", own[i]);
+            if (t.key[i].page[0] && t.key[i].label[0]) cJSON_AddStringToObject(k, "label", t.key[i].label);
+        }
+    } else {
+        cJSON_AddFalseToObject(r, "teletext");
+    }
     if (!act.hbbtv(&h)) {
         cJSON_AddNullToObject(r, "hbbtv");
         return r;

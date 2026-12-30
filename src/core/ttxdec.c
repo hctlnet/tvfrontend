@@ -504,6 +504,40 @@ static void json_digits(strbuf *j, const cell *cells, int what) {
     sb_addn(j, b, 42);
 }
 
+static int legible(const cell *c) {
+    return c->ch > 0x20 && !(c->ch >= 0xE000 && c->ch < 0xE080) && !(c->attr & 2) && c->fg != c->bg;
+}
+
+/* The text of row 24 in the colour of a key, without the blanks around it. Only if the colour has one
+ * stretch of text: of several nobody says which one belongs to the key */
+static void json_label(strbuf *j, const cell *cells, int color) {
+    int from = -1, to = -1;
+    for (int i = 0; i < 40;) {
+        int first = -1, last = -1;
+        for (; i < 40 && cells[i].fg == color; i++)
+            if (legible(&cells[i])) {
+                if (first < 0) first = i;
+                last = i;
+            }
+        if (first >= 0) {
+            if (from >= 0) {
+                from = -1;
+                break;
+            }
+            from = first;
+            to = last;
+        }
+        while (i < 40 && cells[i].fg != color) i++;
+    }
+    if (from < 0) {
+        sb_add(j, "null");
+        return;
+    }
+    sb_addc(j, '"');
+    for (int i = from; i <= to; i++) sb_addf(j, "\\u%04X", legible(&cells[i]) ? cells[i].ch : 0x20);
+    sb_addc(j, '"');
+}
+
 static const tsub *find_sub(const ttxdec *t, int page, int sub) {
     if (page < 0x100 || page > 0x8FF) return NULL;
     const tpage *pg = &t->pages[page - 0x100];
@@ -598,9 +632,21 @@ char *ttxdec_page_json(ttxdec *t, int page, int sub) {
         sb_addc(&j, '}');
         int dh = 0;
         for (int i = 0; i < 40; i++) dh = dh || (cells[i].attr & 4);
-        prev_dh = dh && !prev_dh && r > 0 && r < 24;
+        if (r == 24) break; /* cells and prev_dh are still those of row 24 */
+        prev_dh = dh && !prev_dh && r > 0;
     }
-    sb_add(&j, "]}");
+    sb_add(&j, "],\"labels\":");
+    if (s->flof && s->flof_row24 && !prev_dh) {
+        static const int color[4] = {1, 2, 3, 6}; /* red, green, yellow and cyan for the blue key */
+        for (int i = 0; i < 4; i++) {
+            sb_addc(&j, i ? ',' : '[');
+            json_label(&j, cells, color[i]);
+        }
+        sb_addc(&j, ']');
+    } else {
+        sb_add(&j, "null");
+    }
+    sb_addc(&j, '}');
     pthread_mutex_unlock(&t->lock);
     return sb_take(&j, NULL);
 }

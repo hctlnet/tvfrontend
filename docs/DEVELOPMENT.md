@@ -578,11 +578,20 @@ for the channel. A track with `"http": true` comes without timeshift, teletext, 
 HbbTV. The lists are empty while TVF is in the background and while a video of an HbbTV app has
 the TV picture off.
 
-`TVF.GetState` is not one of Kodi's calls. It tells a remote what its keys do while an HbbTV app is
-on the screen, and answers `{"hbbtv": null}` when there is none:
+`TVF.GetState` is not one of Kodi's calls. It tells a remote what its keys do while teletext or an
+HbbTV app is on the screen, and answers `{"teletext": false, "hbbtv": null}` when there is neither:
 
-    {"hbbtv": {"url": "http://…/index.html", "title": "…", "keys": ["red"],
+    {"teletext": {"page": "100",
+                  "keys": {"red": {"page": "101", "label": "Index"}, "green": {"page": "300", "label": "Programme"},
+                           "yellow": {"page": "110"}, "blue": {"action": "close"}}},
+     "hbbtv": {"url": "http://…/index.html", "title": "…", "keys": ["red"],
                "tvf": ["green", "yellow", "blue", "navigation", "numeric", "info", "vcr"]}}
+
+Open teletext takes all keys, also from an HbbTV app behind it. `page` is the page on the screen. A
+colour key leads to the `page` that the broadcaster has set for it; `label` is its text in the last row,
+left out if that row does not belong to the keys or has the colour of the key more than once. Without
+such a page the key does what `action` says: `prev` and `next` go to the page before and after, `index`
+to page 100, and `close` leaves teletext.
 
 `url` is the address of the page without its query, `title` the name of the app in the AIT (left
 out if it has none). A key of a group in `keys` goes to the page if it is pressed now, and TVF
@@ -795,6 +804,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `tools/rdstest.c` | Check the RDS part on a PC: label, TP/TA and slides of the RDS streams of a TS file |
 | `tools/tatest.c` | Check when a traffic announcement switches the station and back (`src/app/ta.c`) |
 | `tools/relaytest.c` | Check on a PC what the relay hands out, to whom, and where an answer ends (`src/net/relay.c`) |
+| `tools/ttxtest.c` | Check on a PC what the coloured keys of teletext are called (`src/core/ttxdec.c`) |
 | `tools/koditest.c` | Check on a PC the sound tracks, the subtitles and `TVF.GetState` over the Kodi interface (`src/app/kodi.c`) |
 | `tools/mpdtimetest.c` | Check on a PC which DASH manifests get a start time (`src/net/mpdtime.c`) |
 | `tools/cdmtest.cpp` | Check on a PC how the CDM host works with a Widevine library like the one of webOS 4 (`src/app/cdm.cpp`) |

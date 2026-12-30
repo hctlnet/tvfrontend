@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * koditest - sound tracks, subtitles and the keys of HbbTV over the Kodi interface (src/app/kodi.c), on the PC.
+ * koditest - sound tracks, subtitles and the keys of HbbTV and teletext over the Kodi interface (src/app/kodi.c), on the PC.
  * Requests come over HTTP on 127.0.0.1; channels, player and HbbTV are replaced.
  *
  *   cc -O2 -Wall -Wextra -DLV_CONF_INCLUDE_SIMPLE -Isrc/app -Isrc/core -Isrc/net -Isrc/player -Isrc/ui -Ithird_party/cJSON \
@@ -56,6 +56,8 @@ static const kodi_track sounds[] = {{"German (Stereo)", "deu", "mp2", 2, 0}, {"T
                         subtitles[] = {{"Subtitles German (DVB)", "deu", "", 0, 0}, {"Subtitles 777 (teletext)", "", "", 0, 0}};
 static int n_sounds = 3, sound = 0, n_subtitles = 2, subtitle = -1, app_on;
 static kodi_hbbtv app;
+static int ttx_on;
+static kodi_teletext ttx = {"100", {{"101", "Index"}, {"300", "\"A\xC3\x84\""}, {"110", ""}, {"", "Sport"}}};
 
 static int channel(void) { return 1; }
 static int live_paused(void) { return 0; }
@@ -81,6 +83,10 @@ static int choose(int subs, int i) {
 static int hbbtv(kodi_hbbtv *o) {
     if (app_on) *o = app;
     return app_on;
+}
+static int teletext(kodi_teletext *o) {
+    if (ttx_on) *o = ttx;
+    return ttx_on;
 }
 
 /* ---- client ---- */
@@ -135,7 +141,7 @@ static void does(const char *what, const char *method, const char *params, const
 }
 
 int main(void) {
-    static const kodi_actions a = {channel, live_paused, tune, step, stop, key, request, front, tracks, choose, hbbtv};
+    static const kodi_actions a = {channel, live_paused, tune, step, stop, key, request, front, tracks, choose, hbbtv, teletext};
     kodi_cfg c = {.name = "TVF"};
     for (port = 18080; port < 18180; port++) {
         c.http_port = port;
@@ -168,18 +174,28 @@ int main(void) {
        "{\"audiostreams\":[],\"currentaudiostream\":{},\"subtitles\":[],\"currentsubtitle\":null,\"subtitleenabled\":false}");
 
     requests = logged = 0;
-    is("no app", call("TVF.GetState", "{}"), "{\"hbbtv\":null}");
+    is("no app", call("TVF.GetState", "{}"), "{\"teletext\":false,\"hbbtv\":null}");
     app_on = 1;
     snprintf(app.url, sizeof(app.url), "http://tv.example/red/");
     app.page = 1u << KODI_RED;
     app.tvf = (1u << KODI_KEY_GROUPS) - 1;
-    is("hint of an app", call("TVF.GetState", "{}"), "{\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"keys\":[\"red\"],"
+    is("hint of an app", call("TVF.GetState", "{}"), "{\"teletext\":false,\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"keys\":[\"red\"],"
        "\"tvf\":[\"green\",\"yellow\",\"blue\",\"navigation\",\"numeric\",\"info\",\"vcr\"]}}");
     snprintf(app.title, sizeof(app.title), "Media library");
     app.page = 1u << KODI_NAVIGATION | 1u << KODI_VCR;
     app.tvf = 1u << KODI_INFO;
-    is("app with a name", call("TVF.GetState", "{}"), "{\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\","
+    is("app with a name", call("TVF.GetState", "{}"), "{\"teletext\":false,\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\","
        "\"keys\":[\"navigation\",\"vcr\"],\"tvf\":[\"info\"]}}");
+    ttx_on = 1;
+    is("teletext over the app", call("TVF.GetState", "{}"), "{\"teletext\":{\"page\":\"100\",\"keys\":{\"red\":{\"page\":\"101\",\"label\":\"Index\"},"
+       "\"green\":{\"page\":\"300\",\"label\":\"\\\"A\xC3\x84\\\"\"},\"yellow\":{\"page\":\"110\"},\"blue\":{\"action\":\"close\"}}},"
+       "\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\",\"keys\":[\"navigation\",\"vcr\"],\"tvf\":[\"info\"]}}");
+    memset(ttx.key, 0, sizeof(ttx.key));
+    app_on = 0;
+    is("teletext without pages for the keys", call("TVF.GetState", "{}"), "{\"teletext\":{\"page\":\"100\",\"keys\":{\"red\":{\"action\":\"prev\"},"
+       "\"green\":{\"action\":\"next\"},\"yellow\":{\"action\":\"index\"},\"blue\":{\"action\":\"close\"}}},\"hbbtv\":null}");
+    ttx_on = 0;
+    app_on = 1;
     char n[40];
     snprintf(n, sizeof(n), "%d %d", requests, logged);
     is("the state is neither a request of the viewer nor in the log", n, "0 0");
