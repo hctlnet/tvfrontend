@@ -3,6 +3,7 @@
 
 #include "log.h"
 #include "lodepng.h"
+#include "platform.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -35,7 +36,8 @@ static void draw_all(void) {
         SDL_RenderCopy(g_ren, g_layer, NULL, NULL);
         SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_BLEND);
     } else {
-        SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_NONE); /* take over alpha */
+        /* take over alpha; blended onto nothing, the colours come out multiplied by it */
+        SDL_SetTextureBlendMode(g_tex, TVF_WINDOW_PREMULTIPLIED ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
     }
     SDL_RenderCopy(g_ren, g_tex, NULL, NULL);
 }
@@ -49,6 +51,7 @@ void ui_set_under(const ui_under *u) { g_under = u; }
 
 void ui_set_layer(SDL_Texture *t) {
     g_layer = t;
+    TVF_LAYER_SHOWN(t != NULL);
     if (t && g_under) /* premultiplied, over the picture */
         SDL_SetTextureBlendMode(t, SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
                                                               SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ONE,
