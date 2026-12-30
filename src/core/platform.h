@@ -66,6 +66,9 @@
 #ifndef TVF_LAYER_SHOWN
 #define TVF_LAYER_SHOWN(on) ((void) 0)
 #endif
+/* TVF_SHOW_UI(argb, stride, x, y, w, h, last): the system puts the layers of the window together by itself. argb is the whole
+ * user interface as LVGL leaves it, the rest is the part of it that is new, and with the last one it is complete. Without it,
+ * SDL draws (ui_sdl.c) */
 /* called with the window and its renderer once they are there; anything but 0 ends TVF */
 #ifndef TVF_WINDOW_READY
 #define TVF_WINDOW_READY(win, ren) 0
@@ -103,6 +106,7 @@
 /* TVF_RES_DIR: the directory with TVF's files. Without it, "res" next to the program */
 /* TVF_RESTART(params): starts TVF once more with these launch parameters, after its end. Without it, the program replaces
  * itself */
+/* TVF_CRASH_HANDLER(): from here on, a crash notes its place in the log. Without it, main.c does that with signals */
 /* the last thing before the end of the program */
 #ifndef TVF_ENDED
 #define TVF_ENDED() ((void) 0)
