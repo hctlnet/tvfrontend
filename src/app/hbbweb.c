@@ -883,6 +883,19 @@ int hbbweb_app(const char **url, const char **name) {
     return 1;
 }
 
+int hbbweb_takes_color(int key) {
+    if (key == KEY_RED) return hbbweb_takes_red();
+    return S.running && S.loaded && S.app.shown && !V.moved && hbbweb_visible() && wants(dom_code(key));
+}
+
+int hbbweb_color(int key) {
+    if (!hbbweb_takes_color(key)) return 0;
+    if (key == KEY_RED && !has_keys()) return hbbweb_open();
+    S.user = 1;
+    update_focus();
+    return hbbweb_key(key);
+}
+
 int hbbweb_key(int key) {
     if (key == KEY_EXIT && S.running && S.app.shown && !V.moved) { /* always the terminal's (table 12) */
         hbbweb_close("Exit");

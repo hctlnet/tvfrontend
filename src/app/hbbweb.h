@@ -104,6 +104,11 @@ int hbbweb_takes(int key);
 /* does Red get to the visible app if it is pressed now? Also through hbbweb_open() */
 int hbbweb_takes_red(void);
 
+/* A colour key meant for the visible app alone, never for TVF: with the layout "Standard" also before Red has
+ * given it the keys. It is then open as after Red. takes: would the app get it now? 0 = it does not take it */
+int hbbweb_takes_color(int key);
+int hbbweb_color(int key);
+
 /* the visible app: the address of its page and its name ("" = unknown). 0 = none is visible */
 int hbbweb_app(const char **url, const char **name);
 

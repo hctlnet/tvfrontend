@@ -585,7 +585,8 @@ HbbTV app is on the screen, and answers `{"teletext": false, "hbbtv": null}` whe
                   "keys": {"red": {"page": "101", "label": "Index"}, "green": {"page": "300", "label": "Programme"},
                            "yellow": {"page": "110"}, "blue": {"action": "close"}}},
      "hbbtv": {"url": "http://…/index.html", "title": "…", "keys": ["red"],
-               "tvf": ["green", "yellow", "blue", "navigation", "numeric", "info", "vcr"]}}
+               "tvf": ["green", "yellow", "blue", "navigation", "numeric", "info", "vcr"],
+               "colors": ["red", "green", "blue"]}}
 
 Open teletext takes all keys, also from an HbbTV app behind it. `page` is the page on the screen. A
 colour key leads to the `page` that the broadcaster has set for it; `label` is its text in the last row,
@@ -595,7 +596,10 @@ to page 100, and `close` leaves teletext.
 
 `url` is the address of the page without its query, `title` the name of the app in the AIT (left
 out if it has none). A key of a group in `keys` goes to the page if it is pressed now, and TVF
-itself acts on those in `tvf`; one that is in neither does nothing. A remote can ask every few
+itself acts on those in `tvf`; one that is in neither does nothing. `colors` are the colour keys that
+the page takes from the actions `hbbtv.red`, `hbbtv.green`, `hbbtv.yellow` and `hbbtv.blue` of
+`Input.ExecuteAction`. These never act on TVF, and they reach the page before Red has given it the
+keys, too; afterwards the app is open as with Red. A remote can ask every few
 seconds: the call is not logged and does not bring TVF to the front.
 
 Home Assistant uses the same interface (Kodi integration, or plain JSON-RPC over
