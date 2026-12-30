@@ -238,8 +238,9 @@ static void find_self(void) {
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t) (cfg.tvh_http_port ? cfg.tvh_http_port : 9981));
     socklen_t l = sizeof(a);
-    if (fd >= 0 && inet_pton(AF_INET, cfg.tvh_host, &a.sin_addr) == 1 &&
-        connect(fd, (struct sockaddr *) &a, sizeof(a)) == 0 && getsockname(fd, (struct sockaddr *) &a, &l) == 0)
+    if (inet_pton(AF_INET, cfg.tvh_host, &a.sin_addr) != 1) /* a name: the way out of this network has the same address */
+        inet_pton(AF_INET, "192.0.2.1", &a.sin_addr);
+    if (fd >= 0 && connect(fd, (struct sockaddr *) &a, sizeof(a)) == 0 && getsockname(fd, (struct sockaddr *) &a, &l) == 0)
         inet_ntop(AF_INET, &a.sin_addr, own_ip, sizeof(own_ip));
     if (fd >= 0) close(fd);
     struct ifaddrs *ifs = NULL, *i;
@@ -850,6 +851,22 @@ static void *net_main(void *arg) {
     return NULL;
 }
 
+static uint32_t now_ms(void);
+
+/* Kore discovers TVF like a Kodi, once the device has an address: just after it was switched on that can take a while */
+static void announce(void) {
+    static uint32_t tried;
+    if (own_ip[0] || (tried && now_ms() - tried < 5000)) return;
+    find_self();
+    tried = now_ms();
+    if (!tried) tried = 1;
+    if (!own_ip[0]) return;
+    mt_log("[kodi] own address %s, MAC %s", own_ip, own_mac[0] ? own_mac : "?");
+    mdns_service sv[2] = {{"_xbmc-jsonrpc-h._tcp", lfd_http >= 0 ? cfg.http_port : 0},
+                          {"_xbmc-jsonrpc._tcp", lfd_tcp >= 0 ? cfg.tcp_port : 0}};
+    mdns_start(cfg.name, own_ip, sv, 2);
+}
+
 int kodi_start(const kodi_cfg *c, const kodi_actions *a, void (*wake)(void)) {
     cfg = *c;
     act = *a;
@@ -871,14 +888,9 @@ int kodi_start(const kodi_cfg *c, const kodi_actions *a, void (*wake)(void)) {
     pthread_t t;
     if (pthread_create(&t, NULL, net_main, NULL) != 0) return -1;
     pthread_detach(t);
-    find_self();
-    mt_log("[kodi] \"%s\": HTTP %d, TCP %d (%s, MAC %s), %s", cfg.name, lfd_http >= 0 ? cfg.http_port : 0,
-           lfd_tcp >= 0 ? cfg.tcp_port : 0, own_ip[0] ? own_ip : "?", own_mac[0] ? own_mac : "?",
-           auth_token[0] ? "with sign-in" : "without sign-in");
-    /* Kore discovers TVF like a Kodi */
-    mdns_service sv[2] = {{"_xbmc-jsonrpc-h._tcp", lfd_http >= 0 ? cfg.http_port : 0},
-                          {"_xbmc-jsonrpc._tcp", lfd_tcp >= 0 ? cfg.tcp_port : 0}};
-    if (own_ip[0]) mdns_start(cfg.name, own_ip, sv, 2);
+    mt_log("[kodi] \"%s\": HTTP %d, TCP %d, %s", cfg.name, lfd_http >= 0 ? cfg.http_port : 0,
+           lfd_tcp >= 0 ? cfg.tcp_port : 0, auth_token[0] ? "with sign-in" : "without sign-in");
+    announce();
     return 0;
 }
 
@@ -1793,7 +1805,7 @@ static cJSON *introspect(void) {
     }
     cJSON *n = cJSON_AddObjectToObject(r, "notifications");
     const char *nt[] = {"Player.OnPlay", "Player.OnPause", "Player.OnResume", "Player.OnStop", "Application.OnVolumeChanged"};
-    for (int i = 0; i < 5; i++) cJSON_AddStringToObject(cJSON_AddObjectToObject(n, nt[i]), "type", "notification");
+    for (int i = 0; i < (act.volume ? 5 : 4); i++) cJSON_AddStringToObject(cJSON_AddObjectToObject(n, nt[i]), "type", "notification");
     cJSON_AddObjectToObject(r, "types");
     return r;
 }
@@ -2161,6 +2173,7 @@ void kodi_poll(void) {
     }
     if (asked && act.request) act.request();
     asked = 0;
+    announce();
     trusted_save();
     watch_state();
 }
