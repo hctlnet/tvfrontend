@@ -1366,10 +1366,10 @@ static void on_event(const cJSON *ev) {
          * rejected first response of an HbbTV page (content type), which is not
          * an error */
         if (load || (!S.layer && u && !strcmp(u, S.app.url) && err && !strstr(err, "interrupted")))
-            failed(_("HbbTV page not reachable"), "load error", 1);
+            failed(_("HbbTV page not reachable"), "load error", !jtrue(ev, "gone"));
     } else if (!strcmp(e, "tlsError")) {
         mt_log("[hbbweb] TLS error %s (flags %d)", jstr(ev, "url") ? jstr(ev, "url") : "", (int) jnum(ev, "flags", 0));
-        failed(_("HbbTV: invalid certificate"), "TLS", 1);
+        failed(_("HbbTV: invalid certificate"), "TLS", !jtrue(ev, "gone")); /* (a browser may show its own page for it) */
     } else if (!strcmp(e, "crashed")) {
         mt_log("[hbbweb] WebProcess gone (%s)", jstr(ev, "reason") ? jstr(ev, "reason") : "?");
         failed(_("HbbTV crashed"), "crash", 0);

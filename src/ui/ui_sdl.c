@@ -23,6 +23,10 @@ static lv_display_t *g_disp;
 static SDL_Texture *g_layer; /* layer below LVGL (HbbTV page), NULL = none */
 static const ui_under *g_under; /* the picture, where the system has no plane for it (else NULL) */
 
+#ifdef TVF_SHOW_UI
+void ui_compose(void) {}
+static int read_all(uint8_t *rgba) { return (void) rgba, 0; }
+#else
 /* everything into the window, not shown yet */
 static void draw_all(void) {
     SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 0);
@@ -47,6 +51,16 @@ void ui_compose(void) {
     SDL_RenderPresent(g_ren);
 }
 
+/* the window as it is, 0 = only the user interface */
+static int read_all(uint8_t *rgba) {
+    if (!g_layer && !g_under) return 0;
+    draw_all();
+    int ok = SDL_RenderReadPixels(g_ren, NULL, SDL_PIXELFORMAT_ABGR8888, rgba, g_w * 4) == 0;
+    SDL_RenderPresent(g_ren);
+    return ok;
+}
+#endif
+
 void ui_set_under(const ui_under *u) { g_under = u; }
 
 void ui_set_layer(SDL_Texture *t) {
@@ -64,7 +78,11 @@ SDL_Renderer *ui_renderer(void) { return g_ren; }
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
     (void) px; /* DIRECT: px is the whole buffer */
     SDL_Rect r = {a->x1, a->y1, a->x2 - a->x1 + 1, a->y2 - a->y1 + 1};
+#ifdef TVF_SHOW_UI
+    TVF_SHOW_UI(g_fb, g_w * 4, r.x, r.y, r.w, r.h, lv_display_flush_is_last(d));
+#else
     SDL_UpdateTexture(g_tex, &r, g_fb + ((size_t) a->y1 * g_w + a->x1) * 4, g_w * 4);
+#endif
     if (lv_display_flush_is_last(d)) ui_compose();
     lv_display_flush_ready(d);
 }
@@ -137,13 +155,7 @@ int ui_screenshot_send(const char *hostport) {
     size_t npx = (size_t) g_w * g_h;
     uint8_t *rgba = malloc(npx * 4);
     if (!rgba) return -1;
-    int done = 0;
-    if (g_layer || g_under) {
-        /* with a layer (HbbTV) or the picture: read the composed image from the window */
-        draw_all();
-        done = SDL_RenderReadPixels(g_ren, NULL, SDL_PIXELFORMAT_ABGR8888, rgba, g_w * 4) == 0;
-        SDL_RenderPresent(g_ren);
-    }
+    int done = read_all(rgba); /* with a layer (HbbTV) or the picture: the composed image */
     for (size_t i = 0; !done && i < npx; i++) { /* ARGB8888 in memory: B,G,R,A */
         rgba[i * 4 + 0] = g_fb[i * 4 + 2];
         rgba[i * 4 + 1] = g_fb[i * 4 + 1];

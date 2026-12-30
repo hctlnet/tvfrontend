@@ -80,17 +80,20 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <execinfo.h>
 #include <netdb.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/utsname.h>
-#include <ucontext.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef TVF_CRASH_HANDLER
+#include <execinfo.h>
+#include <ucontext.h>
+#endif
 
 #define SCREEN_W 1920
 #define SCREEN_H 1080
@@ -192,6 +195,8 @@ static void on_signal(int s) {
     g_quit = 1;
 }
 
+#ifndef TVF_CRASH_HANDLER
+#define TVF_CRASH_HANDLER() crash_handler_install()
 /* Crash: location to the log (also via UDP) - we cannot get at the TVs'
  * system logs. pc/lr including the library from /proc/self/maps; addresses in
  * tvf (no PIE) are resolved with addr2line on the PC. */
@@ -233,6 +238,7 @@ static void crash_handler_install(void) {
     const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
     for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) sigaction(sigs[i], &sa, NULL);
 }
+#endif
 
 /* ---------------- Messages from tvsrc/tvrec ---------------- */
 
@@ -3039,9 +3045,7 @@ static void restart_self(const char *arg0, const char *arg1) {
 #ifdef TVF_RESTART
     (void) arg0;
     TVF_RESTART(a1 ? a1 : "{}");
-    free(a1);
-    return;
-#endif
+#else
     /* inherit nothing open (connections, ports, the socket to the web helper -
      * which then exits) */
     DIR *d = opendir("/proc/self/fd");
@@ -3057,6 +3061,7 @@ static void restart_self(const char *arg0, const char *arg1) {
     char *av[] = {(char *) arg0, a1 ? a1 : "{}", NULL};
     execv("/proc/self/exe", av);
     mt_log("[app] restart failed: %s", strerror(errno));
+#endif
     free(a1);
 }
 
@@ -3167,7 +3172,7 @@ int main(int argc, char *argv[]) {
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
-    crash_handler_install();
+    TVF_CRASH_HANDLER();
 
     SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
     /* hide the Magic Remote pointer after 5 s of inactivity: webOS 4's SDL
