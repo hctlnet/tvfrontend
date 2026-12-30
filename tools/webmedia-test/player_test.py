@@ -11,6 +11,7 @@ It checks what nobody notices without a TV:
 * The TV takes the decoder of the oldest pipeline when it needs one for another. A video that the
   page has paused then has to let go of it at once, and gets a new one when it plays again.
 * An error reaches the page once, and nothing is loaded again and again after it.
+* The CDM of a PC returns video as pictures, some of them later than their unit. None may be missing.
 
     sh tools/webmedia-test/build.sh && python3 tools/webmedia-test/player_test.py
 """
@@ -35,15 +36,17 @@ def message(kind, body):
     return struct.pack("<II", kind, len(body)) + body
 
 
-def video(epoch, first, seconds, encrypted=False):
-    """Frames of 40 ms from the given time in seconds on, with a keyframe every second"""
-    out = message(SEGMENT, struct.pack("<qdI", int(first * 1e9), 1.0, epoch))
+def video(epoch, first, seconds, encrypted=False, target=None, order=None):
+    """Frames of 40 ms from the given time in seconds on, with a keyframe every second. target: the page starts later.
+    order: the pictures of a group of len(order) are decoded in this order"""
+    out = message(SEGMENT, struct.pack("<qdI", int((first if target is None else target) * 1e9), 1.0, epoch))
     unit, crypto = bytes(500), b""
     if encrypted:  # one subsample that covers the unit, for a session that does not exist
         crypto = struct.pack("<BBBBIII", 1, 8, 16, 1, 0, 0, 1) + bytes(24) + b"x" + struct.pack("<II", 0, 500)
         crypto = struct.pack("<I", len(crypto)) + crypto
     for i in range(int(seconds * 25)):
-        pts = int(first * 1e9) + i * 40_000_000
+        shown = i if not order else i - i % len(order) + order[i % len(order)]
+        pts = int(first * 1e9) + shown * 40_000_000
         flags = (0 if i % 25 else KEYFRAME) | (ENCRYPTED if encrypted else 0)
         out += message(DATA, struct.pack("<qqqII", pts, pts, 40_000_000, flags, epoch) + crypto + unit)
     return out
@@ -77,11 +80,11 @@ class Stream:
 class Bench(Stream):
     """The media server with its emulated decoder, and one stream to it"""
 
-    def __init__(self, name, seconds, stuck=0, encrypted=False, decode=0, decoders=2, **more):
+    def __init__(self, name, seconds, stuck=0, encrypted=False, decode=0, decoders=2, program=BENCH, **more):
         address = "tvf-player-%d-%s" % (os.getpid(), name)
         env = dict(os.environ, TVF_WEBMEDIA_NAME="@" + address, STUCK=str(stuck),
                    DECODE_MS=str(decode), DECODERS=str(decoders), **{k: str(v) for k, v in more.items()})
-        self.process = subprocess.Popen([BENCH, str(seconds)], env=env, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen([program, str(seconds)], env=env, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True)
         super().__init__(address, name, encrypted)
 
@@ -352,12 +355,30 @@ def early_exit():
     yield "no pipeline is left over", log.count("[smp] create") == log.count("[smp] destroy"), log
 
 
+def pictures():
+    """The CDM returns the video as decoded pictures and holds back two of them"""
+    b = Bench("pictures", 7, encrypted=True, program=BENCH + "-pc", FAKE_DECODER=1)
+    order = [0, 3, 1, 2, 4]
+    b.send(play(), video(0, 0, 3, encrypted=True, order=order))
+    time.sleep(1.2)
+    b.send(message(FLUSH, struct.pack("<I", 1)), video(1, 30, 3, encrypted=True, target=31, order=order),
+           message(EOS, struct.pack("<I", 1)))
+    time.sleep(3)
+    b.sink.shutdown(socket.SHUT_RDWR)
+    log = b.log()
+    fed = [int(n) for n in re.findall(r"destroy \S+ \(fed video (\d+)", log)]
+    first = re.findall(r"first frame pts (\S+) s", log)
+    yield "the pictures come in their order", "OUT OF ORDER" not in log, log
+    yield "after a seek from the target on, and to the last one", first == ["1.000", "2.000"] and fed[1:] == [50], log
+    yield "the decoder starts anew for that", "run again" in log and "(end at 33.000 s)" in log and "DRM: no key" not in log, log
+
+
 def check(scenario):
     return [(what, ok and "Sanitizer" not in log and "runtime error" not in log, log) for what, ok, log in scenario()]
 
 
 scenarios = [plane, never_starts, short_video, gives_up, slow_decoder, starved, paused, no_key, far_target, decoder_taken,
-             late_sound, errors, no_licence, trickle, volume, mpeg_audio, other_codec, early_exit]
+             late_sound, errors, no_licence, trickle, volume, mpeg_audio, other_codec, early_exit, pictures]
 failed = 0
 with ThreadPoolExecutor(len(scenarios)) as pool:
     for results in pool.map(check, scenarios):

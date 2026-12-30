@@ -9,6 +9,8 @@
  *   response "NOKEYS" -> accepted, but without a key event
  *   load session "<id>" -> key 11..11
  *   Decrypt -> data + "FAKESVP!" + number of subsamples (u32), kNoKey without a key
+ * FAKE_DECODER: there is a CDM with every key, and as a decoder it returns one "picture" per unit: in the order in
+ *   which they are shown, and holding back two of them.
  */
 #include "cdm.h"
 #include "log.h"
@@ -236,7 +238,53 @@ int cdm_decrypt(tvf_cdm *c, int video, const cdm_sample *s, const uint8_t *data,
     return 0;
 }
 
+void cdm_picture_free(cdm_picture *p) {
+    while (p) {
+        cdm_picture *n = p->next;
+        free(p->data);
+        free(p);
+        p = n;
+    }
+}
+
+int cdm_decode(tvf_cdm *c, uint32_t run, const cdm_sample *s, const uint8_t *data, uint32_t n, cdm_picture **out) {
+    static cdm_picture *held;
+    static uint32_t last;
+    (void) c;
+    *out = NULL;
+    if (last != run) {
+        cdm_picture_free(held);
+        held = NULL;
+        mt_log("[fakecdm] decoder starts, run %s", last ? "again" : "1");
+        last = run;
+    }
+    if (!s) {
+        *out = held;
+        held = NULL;
+        return 0;
+    }
+    cdm_picture *p = calloc(1, sizeof(*p)), **at = &held;
+    p->data = malloc(n);
+    memcpy(p->data, data, n);
+    p->len = n;
+    p->pts_us = s->pts_us;
+    while (*at && (*at)->pts_us < p->pts_us) at = &(*at)->next;
+    p->next = *at;
+    *at = p;
+    int k = 0;
+    for (cdm_picture *q = held; q; q = q->next) k++;
+    if (k > 2) {
+        *out = held;
+        held = held->next;
+        (*out)->next = NULL;
+    }
+    return 0;
+}
+
+static struct tvf_cdm every_key = {.refs = 1 << 20, .ks = "com.widevine.alpha"};
+
 tvf_cdm *cdm_find_session(const char *sid) {
+    if (getenv("FAKE_DECODER")) return &every_key;
     pthread_mutex_lock(&L);
     tvf_cdm *r = NULL;
     for (tvf_cdm *c = open_list; c && !r; c = c->next)

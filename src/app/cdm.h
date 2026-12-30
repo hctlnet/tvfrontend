@@ -97,6 +97,20 @@ typedef struct {
 int cdm_decrypt(tvf_cdm *c, int video, const cdm_sample *s, const uint8_t *data, uint32_t n, uint8_t **out,
                 uint32_t *outn);
 
+/* Widevine for a PC (TVF_LG_CDM 0) returns video only as decoded pictures. They come as H.264 whose macroblocks are the
+ * samples themselves (h264pcm.h) */
+typedef struct cdm_picture {
+    struct cdm_picture *next;
+    int64_t pts_us;
+    uint32_t len;
+    uint8_t *data;
+} cdm_picture;
+void cdm_picture_free(cdm_picture *p); /* this one and all after it */
+/* H.264 unit with start codes -> *out: the pictures that are ready now, in the order in which they are shown (NULL = none).
+ * s NULL: the video is over, the rest of them. run: another number than before = the decoder starts anew, with a keyframe.
+ * Returns as cdm_decrypt() */
+int cdm_decode(tvf_cdm *c, uint32_t run, const cdm_sample *s, const uint8_t *data, uint32_t n, cdm_picture **out);
+
 /* Instance with this session, or any open one of the key system
  * (own reference, drop it with cdm_unref); NULL = none */
 tvf_cdm *cdm_find_session(const char *sid);

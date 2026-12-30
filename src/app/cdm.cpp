@@ -10,7 +10,10 @@
  * Timers, file I/O and replies to platform requests go through a
  * thread of its own per instance - never from within a callback into the module.
  */
-#ifndef TARGET_WEBOS
+extern "C" {
+#include "platform.h"
+}
+#if TVF_LG_CDM && !defined(TARGET_WEBOS)
 #define TARGET_WEBOS 1
 #endif
 #include "cdm.h"
@@ -18,6 +21,9 @@
 #include "content_decryption_module.h"
 #include "content_decryption_module_8.h"
 extern "C" {
+#if !TVF_LG_CDM
+#include "h264pcm.h"
+#endif
 #include "log.h"
 }
 
@@ -45,9 +51,9 @@ extern "C" {
 #include <thread>
 #include <vector>
 
-#define CDM_DIR "/media/developer/temp/com.lsd.tvf/cdm"
-
 namespace {
+
+std::string cdm_dir() { return std::string(TVF_DATA_DIR) + "/cdm"; }
 
 typedef void (*InitFn)();
 typedef void *(*CreateFn)(int, const char *, uint32_t, GetCdmHostFunc, void *);
@@ -73,15 +79,20 @@ struct Library {
         int none = NOT_TRIED;
         if (fit.compare_exchange_strong(none, DOES_NOT_FIT)) mt_log("[cdm] %s does not fit, TVF does without it", path);
     }
-    bool usable() const { return fit != DOES_NOT_FIT && access(path, R_OK) == 0; }
+    bool usable() const { return fit != DOES_NOT_FIT && path && access(path, R_OK) == 0; }
 };
 
+#if TVF_LG_CDM
 /* The first one that the TV has. webOS 4 does not have the wrapper yet; there it is
  * the library that LG's own browser uses (see cdm_supported). */
 Library g_widevine[] = {
     {"/usr/lib/libwidevine-wrapper.so", "InitializeCdmModule_10", 11},
     {"/usr/lib/libwvcdm_shared.so", "InitializeCdmModule", 8},
 };
+#else
+/* Google's library for PCs, as it comes with Chrome */
+Library g_widevine[] = {{nullptr, "InitializeCdmModule_4", 11}};
+#endif
 Library g_playready = {"/usr/lib/libplayreadycdm.so", "InitializeCdmModule_10", 11};
 std::mutex g_lib_lock;
 
@@ -91,6 +102,9 @@ bool is_playready(const char *ks) {
 }
 
 Library *widevine_library() {
+#ifdef TVF_WIDEVINE
+    if (!g_widevine[0].path) g_widevine[0].path = TVF_WIDEVINE;
+#endif
     for (Library &l : g_widevine)
         if (l.usable()) return &l;
     return &g_widevine[0];
@@ -287,6 +301,7 @@ private:
     tvf_cdm *c_;
 };
 
+#if TVF_LG_CDM
 /* A module with version 8 of the interface behind the table of version 11, so
  * that everything else only has to know one of them. Version 8 is ready as soon as
  * Initialize() returns, and it has no storage ID, no policy query and no cbcs. */
@@ -386,6 +401,7 @@ bool table_of_webos4(void *library, void *module) {
         if (table[k.slot] != dlsym(library, k.name)) return false;
     return true;
 }
+#endif
 
 } // namespace
 
@@ -399,6 +415,13 @@ struct tvf_cdm {
     /* both versions have the same table */
     cdm::ContentDecryptionModule_11 *mod = nullptr;
     int version = 0;
+#if !TVF_LG_CDM
+    /* cdm_decode(), under call: the decoder is there, for the stream with this parameter set */
+    bool decoder = false;
+    uint32_t run = 0;
+    std::vector<uint8_t> sps;
+    h264_info video = {};
+#endif
     std::recursive_mutex call; /* calls into the module */
     std::mutex lock;           /* everything below */
     std::condition_variable cv;
@@ -478,7 +501,7 @@ int run_op(tvf_cdm *c, const char *what, const std::function<void(uint32_t)> &fn
     return 0;
 }
 
-/* The module's file I/O (licences, certificates) under CDM_DIR/<system> */
+/* The module's file I/O (licences, certificates) under cdm_dir()/<system> */
 class File final : public cdm::FileIO {
 public:
     File(tvf_cdm *c, cdm::FileIOClient *cl) : c_(c), cl_(cl) {}
@@ -732,7 +755,7 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
     if (is_playready(key_system)) {
         const char *h = getenv("HOME");
         if (!h || !*h || access(h, W_OK) != 0) {
-            std::string home = std::string(CDM_DIR) + "/home";
+            std::string home = cdm_dir() + "/home";
             mkdirs(home + "/.mediadrm/playready");
             mt_log("[cdm] HOME %s not writable -> %s", h ? h : "-", home.c_str());
             setenv("HOME", home.c_str(), 1);
@@ -747,7 +770,7 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
         return nullptr;
     }
     tvf_cdm *c = new tvf_cdm(key_system, ev, user);
-    c->dir = std::string(CDM_DIR) + "/" + key_system;
+    c->dir = cdm_dir() + "/" + key_system;
     mkdirs(c->dir);
     c->tasks = new Tasks();
     int64_t t0 = mt_now_ns();
@@ -758,6 +781,7 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
         m = l->create(v, key_system, (uint32_t) strlen(key_system), get_host, c);
         if (m) break;
     }
+#if TVF_LG_CDM
     if (m && c->version == cdm::ContentDecryptionModule_8::kVersion) {
         if (table_of_webos4(l->handle, m)) {
             auto *m8 = static_cast<cdm::ContentDecryptionModule_8 *>(m);
@@ -767,6 +791,7 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
             m = nullptr; /* not even Destroy() can be called safely */
         }
     }
+#endif
     if (!m) {
         snprintf(err, errn, "CreateCdmInstance(%s) rejected", key_system);
         mt_log("[cdm] %s", err);
@@ -783,7 +808,7 @@ tvf_cdm *cdm_open(const char *key_system, const cdm_events *ev, void *user, char
          * carries the device certificate (distinctive identifier), licences live in
          * the HDS (persistent) */
         bool pr = is_playready(key_system);
-        c->mod->Initialize(pr, pr, true);
+        c->mod->Initialize(pr, pr, TVF_LG_CDM);
     }
     {
         std::unique_lock<std::mutex> lk(c->lock);
@@ -912,41 +937,71 @@ int cdm_remove_session(tvf_cdm *c, const char *sid, char *err, size_t errn) {
         nullptr, err, errn);
 }
 
+namespace {
+
+/* the sample as the module wants it */
+struct input {
+    cdm::InputBuffer_2 in = {};
+    std::string any;
+    std::vector<cdm::SubsampleEntry> subs;
+    input(tvf_cdm *c, const cdm_sample *s, const uint8_t *data, uint32_t n) {
+        in.data = data;
+        in.data_size = n;
+        /* clear sample without key ID (lead-in): inputstream.adaptive uses the stream's - here the first usable one */
+        if (!s->kid || !s->kid_len) {
+            std::lock_guard<std::mutex> g(c->lock);
+            if (!c->usable.empty()) any = c->usable.front().second;
+        }
+        in.encryption_scheme = s->scheme == 2 ? cdm::EncryptionScheme::kCbcs
+                               : s->scheme == 1 ? cdm::EncryptionScheme::kCenc
+                                                : cdm::EncryptionScheme::kUnencrypted;
+        in.key_id = s->kid && s->kid_len ? s->kid : (const uint8_t *) any.data();
+        in.key_id_size = s->kid && s->kid_len ? s->kid_len : (uint32_t) any.size();
+        in.iv = s->iv;
+        /* like inputstream.adaptive: always 16, even without IV */
+        in.iv_size = s->iv ? s->iv_len : 16;
+        subs.resize(s->nsubs);
+        for (uint32_t i = 0; i < s->nsubs; i++) {
+            subs[i].clear_bytes = s->subs[2 * i];
+            subs[i].cipher_bytes = s->subs[2 * i + 1];
+        }
+        in.subsamples = subs.empty() ? nullptr : subs.data();
+        in.num_subsamples = s->nsubs;
+        in.pattern.crypt_byte_block = s->crypt;
+        in.pattern.skip_byte_block = s->skip;
+        in.timestamp = s->pts_us;
+    }
+};
+
+} // namespace
+
 int cdm_decrypt(tvf_cdm *c, int video, const cdm_sample *s, const uint8_t *data, uint32_t n, uint8_t **out,
                 uint32_t *outn) {
-    cdm::InputBuffer_2 in = {};
-    in.data = data;
-    in.data_size = n;
-    /* clear sample without key ID (lead-in): inputstream.adaptive uses the stream's - here the first usable one */
-    std::string any;
-    if (!s->kid || !s->kid_len) {
-        std::lock_guard<std::mutex> g(c->lock);
-        if (!c->usable.empty()) any = c->usable.front().second;
+#if !TVF_LG_CDM
+    /* nothing is encrypted here (the beginning of a video often is not): it can be played as it is */
+    bool clear = true;
+    for (uint32_t i = 0; i < s->nsubs; i++) clear = clear && !s->subs[2 * i + 1];
+    if (clear && s->nsubs) {
+        *out = (uint8_t *) malloc(n ? n : 1);
+        if (!*out) return cdm::kDecryptError;
+        memcpy(*out, data, n);
+        *outn = n;
+        return 0;
     }
-    in.encryption_scheme = s->scheme == 2 ? cdm::EncryptionScheme::kCbcs
-                           : s->scheme == 1 ? cdm::EncryptionScheme::kCenc
-                                            : cdm::EncryptionScheme::kUnencrypted;
-    in.key_id = s->kid && s->kid_len ? s->kid : (const uint8_t *) any.data();
-    in.key_id_size = s->kid && s->kid_len ? s->kid_len : (uint32_t) any.size();
-    in.iv = s->iv;
-    /* like inputstream.adaptive: always 16, even without IV */
-    in.iv_size = s->iv ? s->iv_len : 16;
-    std::vector<cdm::SubsampleEntry> subs(s->nsubs);
-    for (uint32_t i = 0; i < s->nsubs; i++) {
-        subs[i].clear_bytes = s->subs[2 * i];
-        subs[i].cipher_bytes = s->subs[2 * i + 1];
-    }
-    in.subsamples = subs.empty() ? nullptr : subs.data();
-    in.num_subsamples = s->nsubs;
-    in.pattern.crypt_byte_block = s->crypt;
-    in.pattern.skip_byte_block = s->skip;
-    in.timestamp = s->pts_us;
+#endif
+    input i(c, s, data, n);
+    const cdm::InputBuffer_2 &in = i.in;
     Block blk;
     cdm::Status st;
     {
         std::lock_guard<std::recursive_mutex> g(c->call);
         if (!c->mod) return cdm::kDecryptError;
+#if TVF_LG_CDM
         st = c->mod->Decrypt(in, &blk, video ? cdm::kStreamTypeVideo : cdm::kStreamTypeAudio);
+#else
+        (void) video;
+        st = c->mod->Decrypt(in, &blk);
+#endif
     }
     if (st != cdm::kSuccess || !blk.buf) {
         if (blk.buf) blk.buf->Destroy();
@@ -958,6 +1013,152 @@ int cdm_decrypt(tvf_cdm *c, int video, const cdm_sample *s, const uint8_t *data,
     b->Destroy();
     return *out ? 0 : (int) cdm::kDecryptError;
 }
+
+void cdm_picture_free(cdm_picture *p) {
+    while (p) {
+        cdm_picture *n = p->next;
+        free(p->data);
+        free(p);
+        p = n;
+    }
+}
+
+#if TVF_LG_CDM
+int cdm_decode(tvf_cdm *, uint32_t, const cdm_sample *, const uint8_t *, uint32_t, cdm_picture **) { return cdm::kDecodeError; }
+#else
+
+namespace {
+
+class Frame final : public cdm::VideoFrame {
+public:
+    ~Frame() override {
+        if (buf_) buf_->Destroy();
+    }
+    void SetFormat(cdm::VideoFormat f) override { format_ = f; }
+    cdm::VideoFormat Format() const override { return format_; }
+    void SetSize(cdm::Size s) override { size_ = s; }
+    cdm::Size Size() const override { return size_; }
+    void SetFrameBuffer(cdm::Buffer *b) override { buf_ = b; }
+    cdm::Buffer *FrameBuffer() override { return buf_; }
+    void SetPlaneOffset(cdm::VideoPlane p, uint32_t o) override { offset_[p] = o; }
+    uint32_t PlaneOffset(cdm::VideoPlane p) override { return offset_[p]; }
+    void SetStride(cdm::VideoPlane p, uint32_t s) override { stride_[p] = s; }
+    uint32_t Stride(cdm::VideoPlane p) override { return stride_[p]; }
+    void SetTimestamp(int64_t t) override { ts_ = t; }
+    int64_t Timestamp() const override { return ts_; }
+
+private:
+    cdm::VideoFormat format_ = cdm::kUnknownVideoFormat;
+    cdm::Size size_ = {0, 0};
+    cdm::Buffer *buf_ = nullptr;
+    uint32_t offset_[cdm::kMaxPlanes] = {}, stride_[cdm::kMaxPlanes] = {};
+    int64_t ts_ = 0;
+};
+
+/* a decoded picture at the end of the list */
+cdm::Status add_picture(tvf_cdm *c, Frame &f, cdm_picture **out) {
+    cdm::Buffer *b = f.FrameBuffer();
+    cdm::Size z = f.Size();
+    bool yv12 = f.Format() == cdm::kYv12;
+    if (!b || z.width <= 0 || z.height <= 0 || z.width > 8192 || z.height > 8192) return cdm::kDecodeError;
+    if (!yv12 && f.Format() != cdm::kI420) {
+        mt_log("[cdm] pictures in the format %u are not supported", (unsigned) f.Format());
+        return cdm::kDecodeError;
+    }
+    const uint8_t *plane[3];
+    uint32_t stride[3];
+    static const cdm::VideoPlane planes[] = {cdm::kYPlane, cdm::kUPlane, cdm::kVPlane};
+    for (int i = 0; i < 3; i++) {
+        /* (the planes say themselves where they are, whatever their order) */
+        uint32_t o = f.PlaneOffset(planes[i]), w = (uint32_t) (i ? (z.width + 1) / 2 : z.width),
+                 h = (uint32_t) (i ? (z.height + 1) / 2 : z.height);
+        stride[i] = f.Stride(planes[i]);
+        plane[i] = b->Data() + o;
+        if (stride[i] < w || (uint64_t) o + (uint64_t) stride[i] * (h - 1) + w > b->Capacity()) return cdm::kDecodeError;
+    }
+    cdm_picture *p = (cdm_picture *) calloc(1, sizeof(*p));
+    size_t n = 0;
+    if (p) p->data = h264_pcm(&c->video, plane, stride, z.width, z.height, &n);
+    if (!p || !p->data) {
+        free(p);
+        return cdm::kDecodeError;
+    }
+    p->len = (uint32_t) n;
+    p->pts_us = f.Timestamp();
+    while (*out) out = &(*out)->next;
+    *out = p;
+    return cdm::kSuccess;
+}
+
+/* the pictures that the decoder still holds back; c->call is held */
+void drain(tvf_cdm *c, cdm_picture **out) {
+    for (int i = 0; c->decoder && i < 64; i++) {
+        cdm::InputBuffer_2 in = {};
+        Frame f;
+        if (c->mod->DecryptAndDecodeFrame(in, &f) != cdm::kSuccess || !f.FrameBuffer()) break;
+        add_picture(c, f, out);
+    }
+}
+
+/* another size, or the first unit: the decoder begins with this parameter set. c->call is held */
+bool decoder_for(tvf_cdm *c, const uint8_t *data, uint32_t n, cdm_picture **out) {
+    const uint8_t *sps;
+    size_t len;
+    if (!h264_find_sps(data, n, &sps, &len)) return c->decoder;
+    if (c->decoder && c->sps.size() == len && !memcmp(c->sps.data(), sps, len)) return true;
+    h264_info v;
+    if (!h264_read_sps(sps, len, &v)) return c->decoder;
+    drain(c, out);
+    if (c->decoder) c->mod->DeinitializeDecoder(cdm::kStreamTypeVideo);
+    c->sps.assign(sps, sps + len);
+    c->video = v;
+    cdm::VideoDecoderConfig_2 cfg = {};
+    cfg.codec = cdm::kCodecH264;
+    cfg.profile = v.profile == 66   ? cdm::kH264ProfileBaseline
+                  : v.profile == 77 ? cdm::kH264ProfileMain
+                  : v.profile == 88 ? cdm::kH264ProfileExtended
+                                    : cdm::kH264ProfileHigh;
+    cfg.format = cdm::kI420;
+    cfg.coded_size.width = v.width;
+    cfg.coded_size.height = v.height;
+    cfg.encryption_scheme = cdm::EncryptionScheme::kCenc;
+    cdm::Status st = c->mod->InitializeVideoDecoder(cfg);
+    c->decoder = st == cdm::kSuccess;
+    mt_log("[cdm] decoder for %dx%d (profile %d): %s %d", v.width, v.height, v.profile, c->decoder ? "ok" : "refused", (int) st);
+    return c->decoder;
+}
+
+} // namespace
+
+int cdm_decode(tvf_cdm *c, uint32_t run, const cdm_sample *s, const uint8_t *data, uint32_t n, cdm_picture **out) {
+    *out = nullptr;
+    std::lock_guard<std::recursive_mutex> g(c->call);
+    if (!c->mod) return cdm::kDecryptError;
+    if (c->run != run) {
+        c->run = run;
+        if (c->decoder) c->mod->ResetDecoder(cdm::kStreamTypeVideo);
+    }
+    if (!s) {
+        drain(c, out);
+        return 0;
+    }
+    if (!decoder_for(c, data, n, out)) return cdm::kInitializationError;
+    input i(c, s, data, n);
+    bool clear = true;
+    for (uint32_t k = 0; k < s->nsubs; k++) clear = clear && !s->subs[2 * k + 1];
+    if (clear) { /* the beginning of a video often is not encrypted, and needs no key */
+        i.in.encryption_scheme = cdm::EncryptionScheme::kUnencrypted;
+        i.in.key_id = i.in.iv = nullptr;
+        i.in.key_id_size = i.in.iv_size = 0;
+        i.in.subsamples = nullptr;
+        i.in.num_subsamples = 0;
+    }
+    Frame f;
+    cdm::Status st = c->mod->DecryptAndDecodeFrame(i.in, &f);
+    if (st == cdm::kNeedMoreData) return 0;
+    return st == cdm::kSuccess ? (int) add_picture(c, f, out) : (int) st;
+}
+#endif
 
 tvf_cdm *cdm_find_session(const char *sid) {
     std::lock_guard<std::mutex> g(g_reg);
