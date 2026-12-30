@@ -28,6 +28,7 @@ typedef enum {
     KEY_STOP,
     KEY_REWIND,
     KEY_FFWD,
+    KEY_MENU, /* only of a remote without coloured keys and digits (TVF_FULL_REMOTE 0) */
     KEY_DIGIT0 = 100, /* KEY_DIGIT0 + n, n = 0..9 */
 } app_key;
 

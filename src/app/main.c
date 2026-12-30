@@ -65,6 +65,11 @@
 #include "tvhapi.h"
 #include "svcsrc.h"
 #include "ui_sdl.h"
+#if !TVF_FULL_REMOTE
+#include "okmenu.h"
+#else
+#define okmenu_visible() 0
+#endif
 
 #include <SDL.h>
 #include <ctype.h>
@@ -1416,7 +1421,7 @@ static void open_info(void) {
 }
 
 static int tvf_overlay(void) {
-    return server_visible() || settings_visible() || subs_adjusting() || aoff_adjusting || choice_visible() || ttx_visible() || recdlg_visible() || recbrowser_visible() ||
+    return okmenu_visible() || server_visible() || settings_visible() || subs_adjusting() || aoff_adjusting || choice_visible() || ttx_visible() || recdlg_visible() || recbrowser_visible() ||
            search_visible() || epg_visible() || svclist_visible() || info_visible();
 }
 
@@ -1432,7 +1437,36 @@ static void open_teletext(void) {
     }
 }
 
+#if !TVF_FULL_REMOTE
+/* a held OK (or the menu key) opens the menu: where OK does not act at once, and nothing is chosen or typed */
+static int menu_ok(void) {
+    return !choice_visible() && !okmenu_visible() && !settings_visible() && !subs_adjusting() && !aoff_adjusting &&
+           !recdlg_visible() && !recbrowser_visible() && !search_visible() && !info_visible() && !app.pointer &&
+           !app.digits[0];
+}
+static int menu_channel(void) { return app.url[0] ? app.channel : 0; }
+
+/* what the coloured keys do is on others here where that is more than a step in the menu: 1 = done */
+static int small_remote_key(int key) {
+    if (okmenu_visible()) okmenu_key(key);
+    else if (key == KEY_MENU) {
+        if (choice_visible()) choice_close();
+        else if (menu_ok()) okmenu_open();
+    } else if (epg_visible() && menu_ok() && (key == KEY_REWIND || key == KEY_FFWD || key == KEY_PLAYPAUSE))
+        epg_key(key == KEY_REWIND ? KEY_RED : key == KEY_FFWD ? KEY_GREEN : KEY_YELLOW);
+    else return 0;
+    return 1;
+}
+#else
+static int menu_ok(void) { return 0; }
+static int small_remote_key(int key) {
+    (void) key;
+    return 0;
+}
+#endif
+
 static void on_key(int key) {
+    if (small_remote_key(key)) return;
     if (server_visible()) { /* (over the settings, from where it opens) */
         server_key(key);
         return;
@@ -1775,6 +1809,12 @@ static void on_pointer(int ev, int x, int y) {
         return;
     }
     if (subs_adjusting() || aoff_adjusting || ttx_visible()) return;
+#if !TVF_FULL_REMOTE
+    if (okmenu_visible()) {
+        okmenu_pointer(ev, x, y);
+        return;
+    }
+#endif
     if (server_visible()) server_pointer(ev, x, y);
     else if (settings_visible()) settings_pointer(ev, x, y);
     else if (choice_visible()) choice_pointer(ev, x, y);
@@ -2093,6 +2133,10 @@ static void color_long(int key) {
 /* OK long: in the channel list the regions or the recording dialog for the row (where
  * that is not possible, like OK), otherwise the info window */
 static void ok_long(void) {
+#if !TVF_FULL_REMOTE
+    okmenu_open();
+    return;
+#endif
     if (epg_visible()) {
         if (!epg_ok_long()) on_key(KEY_OK);
         return;
@@ -2154,7 +2198,7 @@ static void on_sdl_key(const SDL_KeyboardEvent *k, int down) {
      * list short switches, long opens the recording dialog; all events
      * of this press belong here (the info window does not get the
      * release) */
-    if (key == KEY_OK && ((down && !k->repeat && (live_ok() || list_ok())) || app.held_ok)) {
+    if (key == KEY_OK && ((down && !k->repeat && (live_ok() || list_ok() || menu_ok())) || app.held_ok)) {
         if (down) {
             if (!k->repeat) {
                 app.held_ok = 1;
@@ -2289,7 +2333,7 @@ static void on_debug(const char *c) {
     if (!strncmp(c, "KEYSHORT ", 9) || !strncmp(c, "KEYLONG ", 8)) { /* colour key/OK short/long as if pressed */
         int lng = c[3] == 'L', off = lng ? 8 : 9;
         if (!strcmp(c + off, "OK")) {
-            if (lng && (live_ok() || list_ok())) ok_long();
+            if (lng && (live_ok() || list_ok() || menu_ok())) ok_long();
             else on_key(KEY_OK);
             return;
         }
@@ -2300,7 +2344,7 @@ static void on_debug(const char *c) {
             }
     } else if (!strncmp(c, "KEY ", 4)) {
         if (saver_wake()) return; /* like the remote: only wakes */
-        for (int k = 1; k <= KEY_FFWD; k++) {
+        for (int k = 1; k <= KEY_MENU; k++) {
             if (!strcmp(c + 4, key_name(k))) {
                 on_key(k);
                 return;
@@ -2596,6 +2640,10 @@ static void tv_ui_language(char *out, size_t n) {
 }
 
 static void res_dir_of_exe(char *out, size_t n) {
+#ifdef TVF_RES_DIR
+    snprintf(out, n, "%s", TVF_RES_DIR);
+    return;
+#endif
     char exe[480];
     ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     if (len <= 0) {
@@ -2628,7 +2676,7 @@ static void web_bundle(const char *res, const char *want, char *out, size_t n) {
     if (dir) {
         const char *end = strrchr(res, '/'); /* res = <where the program is>/res */
         snprintf(out, n, "%.*s/%s", end ? (int) (end - res) : 0, res, dir);
-        snprintf(run, sizeof(run), "%.500s/run.sh", out);
+        snprintf(run, sizeof(run), "%.500s/features", out); /* what the browser can do */
         mt_log("[app] WebKit bundle %s%s", out, access(run, R_OK) == 0 ? "" : " missing: no HbbTV");
         return;
     }
@@ -2988,6 +3036,12 @@ static void restart_self(const char *arg0, const char *arg1) {
     char *a1 = cJSON_PrintUnformatted(launch);
     cJSON_Delete(launch);
     mt_log("[app] restarting");
+#ifdef TVF_RESTART
+    (void) arg0;
+    TVF_RESTART(a1 ? a1 : "{}");
+    free(a1);
+    return;
+#endif
     /* inherit nothing open (connections, ports, the socket to the web helper -
      * which then exits) */
     DIR *d = opendir("/proc/self/fd");
@@ -3190,7 +3244,7 @@ int main(int argc, char *argv[]) {
         }
         mt_log("[app] window ready, video window %s", wid[0] ? wid : "MISSING");
     } else {
-        mt_log("[app] window ready, video %s: %s", TVF_VIDEO_PLANE ? "via ACB (webOS 4)" : "drawn into it",
+        mt_log("[app] window ready, video %s: %s", TVF_VIDEO_PLANE ? "via ACB (webOS 4)" : "by smp_api",
                player_use_acb(app.pl) ? "ok" : "MISSING");
     }
     player_set_window(app.pl, wid);
@@ -3347,7 +3401,9 @@ int main(int argc, char *argv[]) {
         cfg_get("hbbtv.ua", uamode, sizeof(uamode));
         hbbtv_ua_device(hbbua, sizeof(hbbua), &hc.uhd, uamode);
         struct utsname un;
-        snprintf(hc.user_agent, sizeof(hc.user_agent),
+        const char *browser = TVF_UA_BROWSER;
+        if (browser) snprintf(hc.user_agent, sizeof(hc.user_agent), "%.100s %s", browser, hbbua);
+        else snprintf(hc.user_agent, sizeof(hc.user_agent),
                  "Mozilla/5.0 (Linux; %.20s) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 %s",
                  TVF_UA_DEVICE && uname(&un) == 0 ? un.machine : "armv7l", hbbua);
         mt_log("[hbbweb] User-Agent: %s%s", hc.user_agent, hc.uhd ? " (UHD panel: HEVC profiles)" : "");
@@ -3393,6 +3449,10 @@ int main(int argc, char *argv[]) {
     ttx_actions ta = {ttx_zap, sidedata_ttx_initial_page};
     ttx_init(res, &ta);
     choice_init();
+#if !TVF_FULL_REMOTE
+    static const okmenu_actions oma = {on_key, color_long, tune, open_info, open_settings, menu_channel};
+    okmenu_init(&oma);
+#endif
     static const settings_actions sta = {settings_restart, cfg_get, app_find, settings_guide, tv_keyboard, server_open};
     settings_init(&sta);
     {
@@ -3459,6 +3519,8 @@ int main(int argc, char *argv[]) {
                     app.mouse_at = SDL_GetTicks();
                     app.ok_pending = 0; /* the same press came as a key */
                     on_pointer(dn ? PTR_DOWN : PTR_UP, e.button.x, e.button.y);
+                } else if (e.type == SDL_MOUSEMOTION && !TVF_FULL_REMOTE && !e.motion.xrel && !e.motion.yrel) {
+                    /* nobody has moved it: SDL only says where it begins, also on a device without a pointer */
                 } else if (e.type == SDL_MOUSEMOTION) {
                     if (app.motion_logged < 3) {
                         app.motion_logged++;
@@ -3587,6 +3649,7 @@ int main(int argc, char *argv[]) {
     SDL_Quit();
     if (g_restart) restart_self(argv[0], argc > 1 ? argv[1] : NULL);
     mt_log("[app] exit");
+    TVF_ENDED();
     /* Not exit(): it waits for the lock of every open stream, and the thread that reads what the HbbTV
      * renderer prints (webr.c) holds one until the renderer ends - which waits for the end of TVF */
     _exit(0);

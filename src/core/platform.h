@@ -48,14 +48,23 @@
 #define TVF_FULL_REMOTE 1
 #endif
 
-/* the picture is in a plane of its own behind the window, and the system scales it. 0: smp_api draws it into the window
- * (ui_set_under in ui_sdl.h) */
+/* the media pipeline of a TV shows the picture, in a plane of its own behind the window. 0: smp_api does it in its own way,
+ * for example within the window (ui_set_under in ui_sdl.h), and takes every codec as it is */
 #ifndef TVF_VIDEO_PLANE
 #define TVF_VIDEO_PLANE 1
 #endif
 /* flags of SDL for the window */
 #ifndef TVF_WINDOW_FLAGS
 #define TVF_WINDOW_FLAGS (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN)
+#endif
+/* the system shows what is behind the window through colours that are multiplied by their alpha already (1), or takes them
+ * as LVGL leaves them (0) */
+#ifndef TVF_WINDOW_PREMULTIPLIED
+#define TVF_WINDOW_PREMULTIPLIED 0
+#endif
+/* the layer of the HbbTV page (ui_set_layer) is shown (1) or not (0), for a browser that draws by itself */
+#ifndef TVF_LAYER_SHOWN
+#define TVF_LAYER_SHOWN(on) ((void) 0)
 #endif
 /* called with the window and its renderer once they are there; anything but 0 ends TVF */
 #ifndef TVF_WINDOW_READY
@@ -76,6 +85,10 @@
 #ifndef TVF_UA_DEVICE
 #define TVF_UA_DEVICE NULL
 #endif
+/* ... and the browser, for the part of the user agent before that. NULL = TVF's own */
+#ifndef TVF_UA_BROWSER
+#define TVF_UA_BROWSER NULL
+#endif
 #ifndef TVF_VERSION
 #define TVF_VERSION "" /* (the build of another system takes it from appinfo.json) */
 #endif
@@ -83,6 +96,16 @@
  * 0: Chromium's own interface, samples ready to play; TVF_WIDEVINE is then the path of the library */
 #ifndef TVF_LG_CDM
 #define TVF_LG_CDM 1
+#endif
+
+/* ---- the program ---- */
+
+/* TVF_RES_DIR: the directory with TVF's files. Without it, "res" next to the program */
+/* TVF_RESTART(params): starts TVF once more with these launch parameters, after its end. Without it, the program replaces
+ * itself */
+/* the last thing before the end of the program */
+#ifndef TVF_ENDED
+#define TVF_ENDED() ((void) 0)
 #endif
 
 /* ---- network ---- */
