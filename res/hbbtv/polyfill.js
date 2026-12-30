@@ -41,7 +41,12 @@
                      '{visibility:hidden !important}' +
                      'object[type^="video/"]' + bc + ',object[type^="audio/"],object[type*="dash+xml" i],object[type*="mpegurl" i]' +
                      '{opacity:0 !important;pointer-events:none}::-webkit-scrollbar{display:none}';
-    (document.head || document.documentElement).appendChild(st);
+    if (document.documentElement) (document.head || document.documentElement).appendChild(st);
+    else new MutationObserver(function (m, o) { // some browsers run this before there is anything
+      if (!document.documentElement) return;
+      o.disconnect();
+      document.documentElement.appendChild(st);
+    }).observe(document, { childList: true });
   } catch (e) { /* ignore */ }
 
   // the channel: name, number, DVB ID onid/tsid/sid, components, programmes and AIT. Broadcaster apps
