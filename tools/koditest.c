@@ -108,6 +108,10 @@ static int set(const cJSON *values, int restart, char *err, size_t n) {
     return !cJSON_GetArraySize(values) ? KODI_RESTART_NO : restart ? KODI_RESTART_NOW : KODI_RESTART_DUE;
 }
 
+static int loud = -1, quiet; /* -1: a device without a volume */
+static int volume(int *muted) { return *muted = quiet, loud; }
+static void set_volume(int what, int v) { snprintf(did, sizeof(did), "%s %d", what == KODI_VOLUME ? "volume" : what == KODI_VOLUME_STEP ? "step" : "mute", v); }
+
 /* ---- client ---- */
 
 static int port;
@@ -160,7 +164,7 @@ static void does(const char *what, const char *method, const char *params, const
 }
 
 int main(void) {
-    static const kodi_actions a = {channel, live_paused, tune, step, stop, key, request, front, tracks, choose, hbbtv, page_key, teletext, teletext_key, settings, set};
+    static const kodi_actions a = {channel, live_paused, tune, step, stop, key, request, front, tracks, choose, hbbtv, page_key, teletext, teletext_key, settings, set, volume, set_volume};
     kodi_cfg c = {.name = "TVF"};
     for (port = 18080; port < 18180; port++) {
         c.http_port = port;
@@ -250,6 +254,33 @@ int main(void) {
     did[0] = 0;
     g = http("GET /jsonrpc?request={\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"Player.SetSubtitle\",\"params\":{\"subtitle\":\"off\"}} HTTP/1.1\r\nHost: tv\r\nConnection: close\r\n\r\n");
     is("no choice with GET", strstr(g, "-32600") ? did : g, "");
+#define LOUD "{\"properties\":[\"volume\",\"muted\"]}"
+    app_on = 0;
+    is("no volume", call("Application.GetProperties", LOUD), "{\"volume\":100,\"muted\":false}");
+    does("no volume to set", "Application.SetVolume", "{\"volume\":30}", "100", "");
+    does("nothing to mute", "Application.SetMute", "{\"mute\":\"toggle\"}", "100", "");
+    does("no volume for a key", "Input.ExecuteAction", "{\"action\":\"volumeup\"}", "\"OK\"", "");
+    is("state without a volume", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":false,\"hbbtv\":null}");
+    loud = 0, quiet = 1;
+    is("volume", call("Application.GetProperties", LOUD), "{\"volume\":0,\"muted\":true}");
+    is("state with a volume", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\",\"volumeup\",\"volumedown\",\"mute\"],\"volume\":{\"level\":0,\"muted\":true},"
+       "\"teletext\":false,\"hbbtv\":null}");
+    does("volume set", "Application.SetVolume", "{\"volume\":30}", "30", "volume 30");
+    does("louder", "Application.SetVolume", "{\"volume\":\"increment\"}", "1", "step 1");
+    does("quieter than nothing", "Application.SetVolume", "{\"volume\":\"decrement\"}", "0", "step -1");
+    loud = 100;
+    does("louder than all", "Application.SetVolume", "{\"volume\":\"increment\"}", "100", "step 1");
+    does("volume too high", "Application.SetVolume", "{\"volume\":101}", "error -32602", "");
+    does("volume of 1e300", "Application.SetVolume", "{\"volume\":1e300}", "error -32602", "");
+    does("volume with another word", "Application.SetVolume", "{\"volume\":\"up\"}", "error -32602", "");
+    does("no volume given", "Application.SetVolume", "{}", "error -32602", "");
+    does("mute the other way", "Application.SetMute", "{\"mute\":\"toggle\"}", "false", "mute 0");
+    does("mute", "Application.SetMute", "{\"mute\":true}", "true", "mute 1");
+    does("mute with a number", "Application.SetMute", "{\"mute\":1}", "error -32602", "");
+    does("key for louder", "Input.ExecuteAction", "{\"action\":\"volumeup\"}", "\"OK\"", "step 1");
+    does("key for quieter", "Input.ExecuteAction", "{\"action\":\"volumedown\"}", "\"OK\"", "step -1");
+    does("key for mute", "Input.ExecuteAction", "{\"action\":\"mute\"}", "\"OK\"", "mute 0");
+    loud = -1;
     requests = 0;
     call("Player.GetItem", "{\"playerid\":1}");
     is("another call is a request", requests == 1 ? "1" : "not 1", "1");

@@ -19,7 +19,7 @@
 #ifndef TVF_KORE
 #define TVF_KORE 1
 #endif
-/* TVF can change the volume of the device */
+/* TVF can turn up the volume of the device for a traffic announcement */
 #ifndef TVF_VOLUME
 #define TVF_VOLUME 1
 #endif
