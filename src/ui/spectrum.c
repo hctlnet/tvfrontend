@@ -601,6 +601,13 @@ static void carrier_line(const item *t, int p, char *out, size_t n) {
 
 static int bs_running(void) { return !strcmp(bs_state, "running"); }
 
+static void foot(const char *a, const char *b, const char *c, const char *d) {
+    char t[256];
+    snprintf(t, sizeof(t), "%s  \xC2\xB7  %s  \xC2\xB7  %s%s%s", a, b, c, d ? "  \xC2\xB7  " : "", d ? d : "");
+    server_foot(v, t);
+}
+const char *spectrum_color_hint(int key) { return server_hint_of(v, key); }
+
 static void turn_texts(void) {
     if (!turn.on || !live.shown) return;
     const dish_state *d = dish_get();
@@ -608,13 +615,9 @@ static void turn_texts(void) {
     dish_lon_text(d->lon, lon, sizeof(lon));
     if (d->known)
         skin_fmt(v, "title", "%s  \xC2\xB7  %s  \xC2\xB7  %d / %d%s", _("Live view"), lon, d->x, d->y, d->turning ? "  \xE2\x80\xA6" : "");
-    if (turn.hand)
-        skin_fmt(v, "foot", "%s  \xC2\xB7  %s  \xC2\xB7  %s", _("Left east, right west, up north, down south"), _("OK arrows for the frequency"),
-                 _("Back ends it"));
-    else
-        skin_fmt(v, "foot", "%s  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  %s", _("Left/right frequency"), _("Up/down width"),
-                 _("OK arrows turn the dish"), _("Back ends it"));
-    skin_fmt(v, "k.blue", dish_step_size() == 1 ? _("Step: %d count") : _("Step: %d counts"), dish_step_size());
+    skin_fmt(v, COLOR_HINT("blue"), dish_step_size() == 1 ? _("Step: %d count") : _("Step: %d counts"), dish_step_size());
+    if (turn.hand) foot(_("Left east, right west, up north, down south"), _("OK arrows for the frequency"), _("Back ends it"), NULL);
+    else foot(_("Left/right frequency"), _("Up/down width"), _("OK arrows turn the dish"), _("Back ends it"));
 }
 
 static void render_live(void) {
@@ -731,7 +734,7 @@ static void render(void) {
         for (int p = 0; p < 2; p++)
             for (int i = 0; i < nitems[p]; i++) neu += items[p][i].mux < 0;
         if (known) snprintf(t, sizeof(t), _("%d carriers, %d of them not in the network"), pd[0].ncar + pd[1].ncar, neu);
-        else snprintf(t, sizeof(t), "%s", loaded ? _("No blind scan yet: red starts one") : "");
+        else snprintf(t, sizeof(t), "%s", !loaded ? "" : TVF_FULL_REMOTE ? _("No blind scan yet: red starts one") : _("No blind scan yet"));
     }
     skin_str(v, "state", live.shown ? "" : t);
     skin_int(v, "run", run[0] && !live.shown);
@@ -760,20 +763,18 @@ static void render(void) {
     skin_str(v, "d3", d3);
 
     if (live.shown) {
-        skin_fmt(v, "foot", "%s  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  %s", _("Left/right frequency"), _("Up/down width"),
-                 _("CH+/- carrier"), _("Back ends it"));
-        skin_str(v, "k.red", _("Forget the best"));
-        skin_str(v, "k.green", turn.on && live.car_khz <= 0 ? "" : live.lock ? _("C/N off") : _("C/N by a second tuner"));
-        skin_str(v, "k.yellow", _("Polarisation"));
-        if (!turn.on) skin_str(v, "k.blue", "");
+        skin_str(v, COLOR_HINT("red"), _("Forget the best"));
+        skin_str(v, COLOR_HINT("green"), turn.on && live.car_khz <= 0 ? "" : live.lock ? _("C/N off") : _("C/N by a second tuner"));
+        skin_str(v, COLOR_HINT("yellow"), _("Polarisation"));
+        if (!turn.on) skin_str(v, COLOR_HINT("blue"), "");
+        foot(_("Left/right frequency"), _("Up/down width"), _("CH+/- carrier"), _("Back ends it"));
         turn_texts();
     } else {
-        skin_fmt(v, "foot", "%s  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  %s", _("Left/right carrier"), _("Up/down polarisation"),
-                 _("CH+/- zoom"), _("OK options"));
-        skin_str(v, "k.red", bs_running() ? _("Stop") : _("Blind scan"));
-        skin_str(v, "k.green", nitems[pol] ? _("Next new carrier") : "");
-        skin_str(v, "k.yellow", _("Live view"));
-        skin_str(v, "k.blue", zoomed() ? _("Whole band") : "");
+        skin_str(v, COLOR_HINT("red"), bs_running() ? _("Stop") : _("Blind scan"));
+        skin_str(v, COLOR_HINT("green"), nitems[pol] ? _("Next new carrier") : "");
+        skin_str(v, COLOR_HINT("yellow"), _("Live view"));
+        skin_str(v, COLOR_HINT("blue"), zoomed() ? _("Whole band") : "");
+        foot(_("Left/right carrier"), _("Up/down polarisation"), _("CH+/- zoom"), _("OK options"));
     }
     graphs_dirty();
 }

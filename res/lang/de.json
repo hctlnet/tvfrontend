@@ -525,6 +525,7 @@
   "The blind scan failed: %s": "Der Blindscan ist gescheitert: %s",
   "The blind scan was stopped": "Der Blindscan wurde gestoppt",
   "%d carriers, %d of them not in the network": "%d Träger, %d davon nicht im Netz",
+  "No blind scan yet": "Noch kein Blindscan",
   "No blind scan yet: red starts one": "Noch kein Blindscan: Rot startet einen",
   "Not in the network yet: OK tunes it": "Noch nicht im Netz: OK stellt ihn ein",
   "Blind scan %s through %s": "Blindscan %s über %s",

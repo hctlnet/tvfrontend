@@ -20,6 +20,8 @@
 #pragma once
 
 #include "choice.h"
+#include "platform.h"
+#include "skin.h"
 
 #include <stddef.h>
 
@@ -47,8 +49,16 @@ int server_pointer(int ev, int x, int y);
 void server_wheel(int dir);
 /* a line at the top until the next key (also what came of play/add_channel) */
 void server_note(const char *text);
+/* what a coloured key does at the moment, "" = nothing: for the menu of a remote without these keys */
+const char *server_color_hint(int key);
 
 /* ---- for spectrum.c and setup.c ---- */
+
+/* the texts for the coloured keys: the layout shows them, except with a remote without these keys */
+#define COLOR_HINT(color) (TVF_FULL_REMOTE ? "k." color : "menu." color)
+const char *server_hint_of(const skin_view *x, int key);
+/* the line about the other keys, after the coloured ones are set */
+void server_foot(skin_view *x, const char *text);
 
 /* the page itself makes room for the spectrum (0), or is there again */
 void server_front(int on);
