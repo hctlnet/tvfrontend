@@ -86,6 +86,7 @@ static int hbbtv(kodi_hbbtv *o) {
     return app_on;
 }
 static void page_key(int k) { snprintf(did, sizeof(did), "page %d", k); }
+static void teletext_key(void) { snprintf(did, sizeof(did), "teletext"); }
 static int teletext(kodi_teletext *o) {
     if (ttx_on) *o = ttx;
     return ttx_on;
@@ -143,7 +144,7 @@ static void does(const char *what, const char *method, const char *params, const
 }
 
 int main(void) {
-    static const kodi_actions a = {channel, live_paused, tune, step, stop, key, request, front, tracks, choose, hbbtv, page_key, teletext};
+    static const kodi_actions a = {channel, live_paused, tune, step, stop, key, request, front, tracks, choose, hbbtv, page_key, teletext, teletext_key};
     kodi_cfg c = {.name = "TVF"};
     for (port = 18080; port < 18180; port++) {
         c.http_port = port;
@@ -183,30 +184,31 @@ int main(void) {
     does("red for the page", "Input.ExecuteAction", "{\"action\":\"hbbtv.red\"}", "\"OK\"", want[2]);
     does("blue for the page", "Input.ExecuteAction", "{\"action\":\"hbbtv.blue\"}", "\"OK\"", want[3]);
     does("only colours go to the page this way", "Input.ExecuteAction", "{\"action\":\"hbbtv.up\"}", "\"OK\"", "");
+    does("teletext", "Input.ExecuteAction", "{\"action\":\"teletext\"}", "\"OK\"", "teletext");
     does("no key for the page", "Input.ExecuteAction", "{\"action\":\"hbbtv.\"}", "\"OK\"", "");
 
     requests = logged = 0;
-    is("no app", call("TVF.GetState", "{}"), "{\"teletext\":false,\"hbbtv\":null}");
+    is("no app", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":false,\"hbbtv\":null}");
     app_on = 1;
     snprintf(app.url, sizeof(app.url), "http://tv.example/red/");
     app.page = 1u << KODI_RED;
     app.tvf = (1u << KODI_KEY_GROUPS) - 1;
     app.colors = 1u << KODI_RED | 1u << KODI_GREEN | 1u << KODI_BLUE;
-    is("hint of an app", call("TVF.GetState", "{}"), "{\"teletext\":false,\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"keys\":[\"red\"],"
+    is("hint of an app", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":false,\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"keys\":[\"red\"],"
        "\"tvf\":[\"green\",\"yellow\",\"blue\",\"navigation\",\"numeric\",\"info\",\"vcr\"],\"colors\":[\"red\",\"green\",\"blue\"]}}");
     snprintf(app.title, sizeof(app.title), "Media library");
     app.page = 1u << KODI_NAVIGATION | 1u << KODI_VCR;
     app.tvf = 1u << KODI_INFO;
     app.colors = 0;
-    is("app with a name", call("TVF.GetState", "{}"), "{\"teletext\":false,\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\","
+    is("app with a name", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":false,\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\","
        "\"keys\":[\"navigation\",\"vcr\"],\"tvf\":[\"info\"],\"colors\":[]}}");
     ttx_on = 1;
-    is("teletext over the app", call("TVF.GetState", "{}"), "{\"teletext\":{\"page\":\"100\",\"keys\":{\"red\":{\"page\":\"101\",\"label\":\"Index\"},"
+    is("teletext over the app", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":{\"page\":\"100\",\"keys\":{\"red\":{\"page\":\"101\",\"label\":\"Index\"},"
        "\"green\":{\"page\":\"300\",\"label\":\"\\\"A\xC3\x84\\\"\"},\"yellow\":{\"page\":\"110\"},\"blue\":{\"action\":\"close\"}}},"
        "\"hbbtv\":{\"url\":\"http://tv.example/red/\",\"title\":\"Media library\",\"keys\":[\"navigation\",\"vcr\"],\"tvf\":[\"info\"],\"colors\":[]}}");
     memset(ttx.key, 0, sizeof(ttx.key));
     app_on = 0;
-    is("teletext without pages for the keys", call("TVF.GetState", "{}"), "{\"teletext\":{\"page\":\"100\",\"keys\":{\"red\":{\"action\":\"prev\"},"
+    is("teletext without pages for the keys", call("TVF.GetState", "{}"), "{\"actions\":[\"teletext\"],\"teletext\":{\"page\":\"100\",\"keys\":{\"red\":{\"action\":\"prev\"},"
        "\"green\":{\"action\":\"next\"},\"yellow\":{\"action\":\"index\"},\"blue\":{\"action\":\"close\"}}},\"hbbtv\":null}");
     ttx_on = 0;
     app_on = 1;

@@ -579,9 +579,10 @@ HbbTV. The lists are empty while TVF is in the background and while a video of a
 the TV picture off.
 
 `TVF.GetState` is not one of Kodi's calls. It tells a remote what its keys do while teletext or an
-HbbTV app is on the screen, and answers `{"teletext": false, "hbbtv": null}` when there is neither:
+HbbTV app is on the screen. Without them `teletext` is `false` and `hbbtv` is `null`:
 
-    {"teletext": {"page": "100",
+    {"actions": ["teletext"],
+     "teletext": {"page": "100",
                   "keys": {"red": {"page": "101", "label": "Index"}, "green": {"page": "300", "label": "Programme"},
                            "yellow": {"page": "110"}, "blue": {"action": "close"}}},
      "hbbtv": {"url": "http://…/index.html", "title": "…", "keys": ["red"],
@@ -592,15 +593,16 @@ Open teletext takes all keys, also from an HbbTV app behind it. `page` is the pa
 colour key leads to the `page` that the broadcaster has set for it; `label` is its text in the last row,
 left out if that row does not belong to the keys or has the colour of the key more than once. Without
 such a page the key does what `action` says: `prev` and `next` go to the page before and after, `index`
-to page 100, and `close` leaves teletext.
+to page 100, and `close` leaves teletext. `actions` are actions of `Input.ExecuteAction` that only TVF
+has: `teletext` opens teletext and closes it again, also over an HbbTV app that has the blue key.
 
 `url` is the address of the page without its query, `title` the name of the app in the AIT (left
 out if it has none). A key of a group in `keys` goes to the page if it is pressed now, and TVF
 itself acts on those in `tvf`; one that is in neither does nothing. `colors` are the colour keys that
 the page takes from the actions `hbbtv.red`, `hbbtv.green`, `hbbtv.yellow` and `hbbtv.blue` of
 `Input.ExecuteAction`. These never act on TVF, and they reach the page before Red has given it the
-keys, too; afterwards the app is open as with Red. A remote can ask every few
-seconds: the call is not logged and does not bring TVF to the front.
+keys, too; afterwards the app is open as with Red. A remote can ask every few seconds: the call is
+not logged and does not bring TVF to the front.
 
 Home Assistant uses the same interface (Kodi integration, or plain JSON-RPC over
 HTTP): `Player.Open` with `{"item":{"channelid":<channel number>}}` switches
