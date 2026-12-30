@@ -136,6 +136,7 @@ typedef struct {
     long now_stop;       /* end of the current event (Unix s), 0 = unknown */
     int nn_requested;    /* now/next for now_stop already requested */
     int background;      /* playback stopped because of background */
+    cJSON *rec_later;    /* recording chosen meanwhile */
     player_track menu_tracks[PLAYER_MAX_TRACKS]; /* audio tracks of the open selection */
     int menu_ntracks, menu_cur;
     int side_local; /* HTSP subscription: teletext, subtitles, AIT from sidedata.c (IPTV: none of these) */
@@ -227,7 +228,8 @@ static void on_crash(int sig, siginfo_t *si, void *ucv) {
     int n = backtrace(bt, 32);
     char **s = backtrace_symbols(bt, n);
     for (int i = 0; i < n; i++) mt_log("[app]   #%d %s", i, s ? s[i] : "?");
-    raise(sig); /* SA_RESETHAND: now with the normal effect */
+    signal(sig, SIG_DFL); /* now with the normal effect; SA_RESETHAND does that, too, but not on every system */
+    raise(sig);
 }
 
 static void crash_handler_install(void) {
@@ -1070,6 +1072,10 @@ static void on_play(const tvsrc_play_info *p) {
 
 static void app_play(const tvsrc_play_info *p) {
     app.svc_mode = 0; /* a channel */
+    if (!p->initial) {
+        cJSON_Delete(app.rec_later);
+        app.rec_later = NULL;
+    }
     if (recplay_active()) {
         /* tvh reconnected during a recording: keep playing, report the state */
         if (p->initial) {
@@ -1113,6 +1119,11 @@ static void app_timers(cJSON *list) {
 }
 
 static void app_play_recording(cJSON *item) {
+    if (app.background) { /* chosen from a phone: as soon as TVF is in front */
+        cJSON_Delete(app.rec_later);
+        app.rec_later = item;
+        return;
+    }
     hbbweb_close("recording");
     tshift_stop();
     subs_set_source(0, 0);
@@ -2530,7 +2541,11 @@ static void go_foreground(const char *why) {
     mt_log("[app] foreground (%s)", why);
     hbbmedia_background(0);
     server_pause(0);
-    if (recplay_active()) recplay_resume();
+    if (app.rec_later) {
+        cJSON *item = app.rec_later;
+        app.rec_later = NULL;
+        app_play_recording(item);
+    } else if (recplay_active()) recplay_resume();
     else if (app.url[0] && !app.rx_live_off) {
         tshift_on_play(livehttp_on() ? "" : app.url, app.timeshift);
         live_start();
@@ -2542,7 +2557,10 @@ static void on_window(const SDL_WindowEvent *w) {
     case SDL_WINDOWEVENT_HIDDEN:
     case SDL_WINDOWEVENT_MINIMIZED: go_background("window hidden"); break;
     case SDL_WINDOWEVENT_SHOWN:
-    case SDL_WINDOWEVENT_RESTORED: go_foreground("window shown"); break;
+    case SDL_WINDOWEVENT_RESTORED:
+        go_foreground("window shown");
+        lv_obj_invalidate(lv_screen_active()); /* it may be a new one, with nothing in it */
+        break;
     case SDL_WINDOWEVENT_FOCUS_LOST: reset_keys(); break;
     default: break;
     }
