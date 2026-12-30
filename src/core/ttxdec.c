@@ -3,6 +3,7 @@
 #include "strbuf.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -11,6 +12,8 @@
 #define MAX_SUBPAGES 8    /* subtitle pages */
 #define MAX_EVENTS 256    /* events per subtitle page */
 #define NPAGES 0x800      /* 0x100..0x8FF */
+#define TOP_PAGE 0x1F0    /* the tables of TOP: this page and the ones up to 0x1FE */
+#define NTOP 15
 
 /* seq and epoch unique across all decoders (a new decoder for the same
  * channel must not mix anything up in the client) */
@@ -114,7 +117,15 @@ typedef struct {
     int sub;  /* index into tpage.subs */
     int subtitle;
     int64_t pts; /* PTS of the PES with the page header */
+    int top;     /* index into ttxdec.top while such a page is being received, -1 = none */
 } tmag;
+
+/* page of TOP, as received (bit order corrected, nothing decoded) */
+typedef struct {
+    uint32_t have; /* bit y: row y received */
+    uint8_t national;
+    uint8_t rows[24][40]; /* row 0 unused */
+} ttop;
 
 typedef struct {
     char t[124]; /* UTF-8, at most 40 characters */
@@ -144,6 +155,7 @@ struct ttxdec {
     uint8_t header[40]; /* last received header row (the running clock) */
     int header_valid;
     uint8_t header_national;
+    ttop top[NTOP];
     tsubpage subp[MAX_SUBPAGES];
     unsigned epoch;
 };
@@ -153,7 +165,7 @@ ttxdec *ttxdec_new(void) {
     ttxdec *t = calloc(1, sizeof(*t));
     if (!t) return NULL;
     pthread_mutex_init(&t->lock, NULL);
-    for (int i = 0; i < 8; i++) t->mags[i].page = -1;
+    for (int i = 0; i < 8; i++) t->mags[i].page = t->mags[i].top = -1;
     t->epoch = __atomic_add_fetch(&g_epoch, 1, __ATOMIC_RELAXED);
     return t;
 }
@@ -264,7 +276,7 @@ static void end_page(ttxdec *t, tmag *m) {
             }
         }
     }
-    m->page = m->sub = -1;
+    m->page = m->sub = m->top = -1;
     m->subtitle = 0;
     m->pts = -1;
 }
@@ -294,6 +306,10 @@ static void on_packet(ttxdec *t, const uint8_t *pk, int64_t now) {
         for (int i = 0; i < 8; i++)
             if (h[i] == 0xFF) return;
         const unsigned pp = (unsigned) ((h[1] << 4) | h[0]);
+        if (mag == TOP_PAGE >> 8 && pp >= (TOP_PAGE & 0xFF) && pp != 0xFF) {
+            m->top = (int) pp - (TOP_PAGE & 0xFF);
+            t->top[m->top].national = (uint8_t) ((h[7] >> 1) & 7);
+        }
         if (pp == 0xFF || !decimal_page(pp)) return; /* filler header / page not for display */
         const int page = mag * 0x100 + (int) pp;
         const uint16_t subcode =
@@ -342,6 +358,10 @@ static void on_packet(ttxdec *t, const uint8_t *pk, int64_t now) {
         m->subtitle = (h[5] & 8) != 0; /* C6 */
         m->pts = t->pes_pts;
         return;
+    }
+    if (m->top >= 0 && y < 24) {
+        memcpy(t->top[m->top].rows[y], d, 40);
+        t->top[m->top].have |= 1u << y;
     }
     if (m->page < 0) return;
     tpage *pg = &t->pages[m->page - 0x100];
@@ -394,7 +414,7 @@ void ttxdec_reset_input(ttxdec *t) {
     if (!t) return;
     pthread_mutex_lock(&t->lock);
     for (int i = 0; i < 8; i++) {
-        t->mags[i].page = t->mags[i].sub = -1;
+        t->mags[i].page = t->mags[i].sub = t->mags[i].top = -1;
         t->mags[i].subtitle = 0;
         t->mags[i].pts = -1;
     }
@@ -508,6 +528,12 @@ static int legible(const cell *c) {
     return c->ch > 0x20 && !(c->ch >= 0xE000 && c->ch < 0xE080) && !(c->attr & 2) && c->fg != c->bg;
 }
 
+static int blank(const uint8_t *row) {
+    for (int i = 0; i < 40; i++)
+        if ((row[i] & 0x7F) > 0x20) return 0;
+    return 1;
+}
+
 /* The text of row 24 in the colour of a key, without the blanks around it. Only if the colour has one
  * stretch of text: of several nobody says which one belongs to the key */
 static void json_label(strbuf *j, const cell *cells, int color) {
@@ -536,6 +562,83 @@ static void json_label(strbuf *j, const cell *cells, int color) {
     sb_addc(j, '"');
     for (int i = from; i <= to; i++) sb_addf(j, "\\u%04X", legible(&cells[i]) ? cells[i].ch : 0x20);
     sb_addc(j, '"');
+}
+
+/* ---------------- TOP (Table Of Pages) ---------------- */
+
+/* Broadcasters without FLOF links send a table of their pages instead, and the receiver makes the row of the coloured
+ * keys from it: Red and Green leaf through the pages, Yellow goes to the next group, Blue to the next block.
+ *
+ * Page 1F0, the basic table: rows 1 to 20 have a digit for each page from 100 to 899: 0 = not sent, 1 = subtitles,
+ * 2 and 3 = programme, 4 and 5 = block, 6 and 7 = group, others = ordinary page. Rows 21 to 23 have five links to
+ * further tables, 8 digits each: page, subcode, kind (2 = titles). A table of titles has two entries per row:
+ * the 8 digits of the page, then 12 characters. */
+
+static int top_kind(const ttxdec *t, int n) { /* n: decimal page number */
+    return unham[t->top[0].rows[1 + (n - 100) / 40][(n - 100) % 40]];
+}
+
+/* page of a link, 0 = none */
+static int top_link(const uint8_t *b) {
+    uint8_t h = unham[b[0]], z = unham[b[1]], u = unham[b[2]];
+    if (h < 1 || h > 8 || z > 0xF || u > 0xF) return 0;
+    return h << 8 | z << 4 | u;
+}
+
+/* the 12 characters of a page's title and their character set; NULL = no title */
+static const uint8_t *top_title(const ttxdec *t, int page, uint8_t *national) {
+    for (int i = 0; i < 15; i++) {
+        const uint8_t *l = &t->top[0].rows[21 + i / 5][8 * (i % 5)];
+        const int k = top_link(l) - TOP_PAGE;
+        if (!(t->top[0].have >> (21 + i / 5) & 1) || k < 1 || k >= NTOP || unham[l[7]] != 2) continue;
+        for (int y = 1; y < 24; y++)
+            for (int x = 0; x < 40; x += 20)
+                if (t->top[k].have >> y & 1 && top_link(&t->top[k].rows[y][x]) == page) {
+                    *national = t->top[k].national;
+                    return &t->top[k].rows[y][x + 8];
+                }
+    }
+    return NULL;
+}
+
+static int put_key(uint8_t *row, int at, uint8_t color, const char *s) {
+    row[at] = color;
+    memcpy(row + at + 1, s, strlen(s));
+    return at + 1;
+}
+
+/* The next group and the next block after a page (0 = none) and the row that says so. Returns 0 as long as the
+ * basic table is not complete */
+static int top_keys(const ttxdec *t, int page, int to[2], int titled[2], uint8_t row[40], uint8_t *national) {
+    if ((t->top[0].have & 0x1FFFFE) != 0x1FFFFE || !decimal_page((unsigned) page)) return 0;
+    const int start = (page >> 8) * 100 + (page >> 4 & 15) * 10 + (page & 15);
+    to[0] = to[1] = titled[0] = titled[1] = 0;
+    for (int n = start == 899 ? 100 : start + 1; n != start && !to[1]; n = n == 899 ? 100 : n + 1) {
+        const int kind = top_kind(t, n), p = n / 100 << 8 | n / 10 % 10 << 4 | n % 10;
+        if (kind < 2 || kind > 7) continue;
+        if (!to[0]) to[0] = p; /* a block is also the end of the last group */
+        if (kind < 6) to[1] = p;
+    }
+    memset(row, 0x20, 40);
+    put_key(row, 2, 1, "-");
+    put_key(row, 8, 2, "+");
+    for (int i = 0; i < 2; i++) {
+        if (!to[i]) continue;
+        char s[13];
+        uint8_t nat = *national;
+        snprintf(s, sizeof(s), "%03X", (unsigned) to[i]);
+        const uint8_t *title = top_title(t, to[i], &nat);
+        for (int k = 0; title && k < 12; k++) {
+            const uint8_t c = parity7(title[k]);
+            s[k] = c < 0x20 || c > 0x7E ? ' ' : (char) c;
+            s[k + 1] = 0;
+            titled[i] = titled[i] || s[k] != ' ';
+        }
+        if (titled[i]) *national = nat;
+        else snprintf(s, sizeof(s), "%03X", (unsigned) to[i]);
+        put_key(row, i ? 27 : 14, i ? 6 : 3, s); /* cyan for the blue key */
+    }
+    return 1;
 }
 
 static const tsub *find_sub(const ttxdec *t, int page, int sub) {
@@ -592,7 +695,14 @@ char *ttxdec_page_json(ttxdec *t, int page, int sub) {
     for (int i = 0; i < pg->n; i++) sb_addf(&j, "%s\"%04X\"", i ? "," : "", subs[i]);
     sb_addf(&j, "],\"national\":%u,\"age_ms\":%lld", s->national, (long long) ((now - s->updated_us) / 1000));
     sb_add(&j, ",\"links\":");
-    if (s->flof) {
+    int to[2] = {0}, titled[2] = {0};
+    uint8_t toprow[40], topnat = s->national;
+    const int top = !s->flof && top_keys(t, page, to, titled, toprow, &topnat);
+    if (top) {
+        sb_add(&j, "[null,null");
+        for (int i = 0; i < 2; i++) sb_addf(&j, to[i] ? ",\"%03X\"" : ",null", (unsigned) to[i]);
+        sb_add(&j, ",null,null]");
+    } else if (s->flof) {
         sb_addc(&j, '[');
         for (int i = 0; i < 6; i++) {
             if (i) sb_addc(&j, ',');
@@ -616,6 +726,8 @@ char *ttxdec_page_json(ttxdec *t, int page, int sub) {
             memset(row, 0x20, 8);
             memcpy(row, p, 4);
             render_row(row, t->header_valid ? t->header_national : s->national, cells);
+        } else if (r == 24 && top && blank(s->rows[24])) {
+            render_row(toprow, topnat, cells);
         } else {
             render_row(s->rows[r], s->national, cells);
         }
@@ -641,6 +753,15 @@ char *ttxdec_page_json(ttxdec *t, int page, int sub) {
         for (int i = 0; i < 4; i++) {
             sb_addc(&j, i ? ',' : '[');
             json_label(&j, cells, color[i]);
+        }
+        sb_addc(&j, ']');
+    } else if (top) {
+        render_row(toprow, topnat, cells);
+        sb_add(&j, "[null,null");
+        for (int i = 0; i < 2; i++) {
+            sb_addc(&j, ',');
+            if (titled[i]) json_label(&j, cells, i ? 6 : 3);
+            else sb_add(&j, "null");
         }
         sb_addc(&j, ']');
     } else {

@@ -58,7 +58,12 @@ installation and usage are in the [README](../README.md).
   teletext (ORF) carries it on other programmes' pages too, and Das Erste announces only its DVB
   subtitles (the bit is on 150 German, 799 Danish, 775 empty). Labels as for DVB: language,
   "(hard of hearing)" for type 5, "(teletext)". Build option `TVF_PMT_FALLBACK` (CMake,
-  default ON) – OFF leaves the lookup out
+  default ON) – OFF leaves the lookup out.
+  Coloured keys: a page with FLOF links leads to those. Other broadcasters send TOP, a table of all their
+  pages (page 1F0) with the titles of the groups and blocks (1F2, 1F3): there Yellow goes to the next group
+  and Blue to the next block, Red and Green leaf through the pages, and TVF writes that into the last row if
+  the broadcaster has left it empty. It takes effect once the table has come in whole, after a few seconds.
+  Without either, Yellow goes to page 100 and Blue closes teletext
 * MPEG-2 video (SD channels): the TV's pipeline takes no MPEG-2 pictures as an
   elementary stream (webOS 26: it knows the codec name, but has no caps for it,
   every `Feed()` fails). `tsmux.c` packs picture and sound into a transport stream,
@@ -591,8 +596,8 @@ HbbTV app is on the screen. Without them `teletext` is `false` and `hbbtv` is `n
                "labels": {"red": "Back to TV", "green": "Start"}}}
 
 Open teletext takes all keys, also from an HbbTV app behind it. `page` is the page on the screen. A
-colour key leads to the `page` that the broadcaster has set for it; `label` is its text in the last row,
-left out if that row does not belong to the keys or has the colour of the key more than once. Without
+colour key leads to the `page` that the broadcaster has set for it (FLOF or TOP); `label` is its text in the
+last row, left out if that row does not belong to the keys or has the colour of the key more than once. Without
 such a page the key does what `action` says: `prev` and `next` go to the page before and after, `index`
 to page 100, and `close` leaves teletext. `actions` are actions of `Input.ExecuteAction` that only TVF
 has: `teletext` opens teletext and closes it again, also over an HbbTV app that has the blue key.

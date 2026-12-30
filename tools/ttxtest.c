@@ -39,6 +39,42 @@ static void text(ttxdec *t, int y, const char *s) {
     packet(t, y, d);
 }
 
+/* page 1F0 or one of its tables, rows as they are */
+static void table(ttxdec *t, int page) {
+    uint8_t head[40];
+    memset(head, 0x20, sizeof(head));
+    for (int i = 0; i < 8; i++) head[i] = ham(i == 0 ? page & 15 : i == 1 ? page >> 4 & 15 : i == 7 ? 8 : 0);
+    packet(t, 0, head);
+}
+
+/* the basic table: 100 and 300 blocks, 110 and 112 groups, 311 a programme page, the last rows only if whole */
+static void basic(ttxdec *t, int whole) {
+    table(t, 0x1F0);
+    for (int y = 1; y <= (whole ? 21 : 19); y++) {
+        uint8_t d[40];
+        for (int i = 0; i < 40; i++) {
+            const int n = 60 + 40 * y + i, link = i < 8 ? "\1\17\1\0\0\0\0\1"[i] : i < 16 ? "\1\17\2\0\0\0\0\2"[i - 8] : 15;
+            d[i] = ham(y == 21 ? link : n == 100 ? 4 : n == 300 ? 5 : n == 110 ? 6 : n == 112 ? 7 : n == 311 ? 3 : n < 320 ? 8 : 0);
+        }
+        packet(t, y, d);
+    }
+}
+
+/* two titles of the table 1F2 */
+static void titles(ttxdec *t, int y, int page1, const char *s1, int page2, const char *s2) {
+    uint8_t d[40];
+    for (int k = 0; k < 2; k++) {
+        const int p = k ? page2 : page1;
+        const char *s = k ? s2 : s1;
+        for (int i = 0; i < 8; i++) d[20 * k + i] = ham(i < 3 ? p >> (8 - 4 * i) & 15 : 0);
+        for (int i = 0; i < 12; i++) {
+            const uint8_t c = i < (int) strlen(s) ? (uint8_t) s[i] : ' ';
+            d[20 * k + 8 + i] = __builtin_popcount(c) & 1 ? c : c | 0x80;
+        }
+    }
+    packet(t, y, d);
+}
+
 /* page 100 with links to 101, 300, 110 and 200 (each only if its bit is set) */
 static void page(ttxdec *t, int links, int fastext, const char *row23, const char *row24) {
     static const int to[4] = {0x101, 0x300, 0x110, 0x200};
@@ -73,6 +109,20 @@ static void is(ttxdec *t, const char *what, const char *links, const char *label
     cJSON_Delete(j);
 }
 
+static void row24(ttxdec *t, const char *what, const char *want) {
+    char *s = ttxdec_page_json(t, 0x100, -1);
+    cJSON *j = cJSON_Parse(s);
+    const cJSON *r = cJSON_GetArrayItem(cJSON_GetObjectItem(j, "rows"), 24);
+    const char *got = cJSON_GetStringValue(cJSON_GetObjectItem(r, "t"));
+    checks++;
+    if (!got || strcmp(got, want)) {
+        failed++;
+        printf("FAILED %s\n  got  \"%s\"\n  want \"%s\"\n", what, got ? got : "-", want);
+    }
+    free(s);
+    cJSON_Delete(j);
+}
+
 #define FOUR "[\"101\",\"300\",\"110\",\"200\",null,null]"
 
 int main(void) {
@@ -103,6 +153,28 @@ int main(void) {
     is(t, "no row 24", FOUR, "[null,null,null,null]");
     page(t, 15, 1, NULL, "\6The whole row up to its very last cell!");
     is(t, "a full row", FOUR, "[null,null,null,\"The whole row up to its very last cell!\"]");
+
+    /* TOP */
+    page(t, 0, 0, NULL, NULL);
+    basic(t, 0);
+    is(t, "a table that has not come in whole", "null", "null");
+    ttxdec_reset_input(t);
+    basic(t, 1);
+    is(t, "no titles yet", "[null,null,\"110\",\"300\",null,null]", "[null,null,null,null]");
+    row24(t, "pages instead of titles", "   -     +     110          300         ");
+    table(t, 0x1F2);
+    titles(t, 1, 0x100, "Start", 0x110, "K}se & mehr1");
+    titles(t, 2, 0x300, " TV", 0x311, "Heute");
+    is(t, "the next group and the next block", "[null,null,\"110\",\"300\",null,null]", "[null,null,\"K\xC3\xBCse & mehr1\",\"TV\"]");
+    row24(t, "the row of the keys", "   -     +     K\xC3\xBCse & mehr1  TV         ");
+    page(t, 0, 0, NULL, "\3 Own text");
+    is(t, "a row 24 of its own keeps the links", "[null,null,\"110\",\"300\",null,null]", "[null,null,\"K\xC3\xBCse & mehr1\",\"TV\"]");
+    row24(t, "a row 24 of its own stays", "  Own text                              ");
+    page(t, 15, 1, NULL, "\1Index   \2Programm  \3 News 24 \6Sport");
+    is(t, "links of the page come first", FOUR, "[\"Index\",\"Programm\",\"News 24\",\"Sport\"]");
+    page(t, 0, 0, NULL, NULL);
+    titles(t, 1, 0x110, "Late", 0x300, "Late");
+    is(t, "a row after the end of the table", "[null,null,\"110\",\"300\",null,null]", "[null,null,\"K\xC3\xBCse & mehr1\",\"TV\"]");
     ttxdec_free(t);
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;

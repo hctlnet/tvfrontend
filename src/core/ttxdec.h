@@ -3,8 +3,8 @@
  * Teletext page store (EN 300 472 / ETS 300 706 Level 1), C version of the
  * TeletextCache from dvb-buffer: fed with the teletext data that tvh is
  * currently delivering (HTSP stream TELETEXT, live or from timeshift),
- * it holds every page with subpages, FLOF links and national character
- * set and returns them ready to draw: characters (mosaic as
+ * it holds every page with subpages, the links of the coloured keys (FLOF or
+ * TOP) and national character set and returns them ready to draw: characters (mosaic as
  * U+E000 + sextant mask), colours, flash, conceal, double height.
  * Plus the subtitles (pages with C6): every transmission with new content is
  * an event with the rows in the box and the PTS from which it applies.
@@ -41,6 +41,8 @@ int ttxdec_page_count(ttxdec *t);
  *           {"t","fg","bg","a"[,"hide"]}],"labels":[4 texts or null]|null} -
  *           NULL = page not there; labels = what row 24 says about the first
  *           four links in the colours of the keys, if it belongs to them;
+ *           with TOP only links and labels 3 and 4 (next group, next block)
+ *           are set, and an empty row 24 is filled with them;
  *           sub = subpage code, -1 = last received
  *   subtitles: {"page":"150","epoch":E,"events":[{"seq","pts","lines":[{"t","c","r"}]}],"next":N}
  * epoch changes with ttxdec_clear_events (the client then discards its
