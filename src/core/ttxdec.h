@@ -38,7 +38,9 @@ int ttxdec_page_count(ttxdec *t);
  *   pages: {"pages":["100","101",...]}
  *   page:  {"page":"100","sub":"0001","subs":[...],"national":4,"age_ms":800,
  *           "links":[6 pages or null]|null,"fastext":true,"rows":[25 x
- *           {"t","fg","bg","a"[,"hide"]}]} - NULL = page not there;
+ *           {"t","fg","bg","a"[,"hide"]}],"labels":[4 texts or null]|null} -
+ *           NULL = page not there; labels = what row 24 says about the first
+ *           four links in the colours of the keys, if it belongs to them;
  *           sub = subpage code, -1 = last received
  *   subtitles: {"page":"150","epoch":E,"events":[{"seq","pts","lines":[{"t","c","r"}]}],"next":N}
  * epoch changes with ttxdec_clear_events (the client then discards its

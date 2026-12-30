@@ -464,6 +464,18 @@ void ttx_close(void) {
 
 int ttx_visible(void) { return vis; }
 
+const char *ttx_page(void) { return page; }
+
+static const char *text_of(const char *list, int i) {
+    const cJSON *t = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(data, list), i);
+    return cJSON_IsString(t) && t->valuestring[0] ? t->valuestring : NULL;
+}
+
+const char *ttx_color_page(int i, const char **label) {
+    if (label) *label = text_of("labels", i);
+    return text_of("links", i);
+}
+
 int ttx_key(int key) {
     if (!vis) return 0;
     if (KEY_IS_DIGIT(key)) {
@@ -481,7 +493,6 @@ int ttx_key(int key) {
         }
         return 1;
     }
-    const cJSON *links = cJSON_GetObjectItemCaseSensitive(data, "links");
     switch (key) {
     case KEY_UP: step(1); break;
     case KEY_DOWN: step(-1); break;
@@ -492,8 +503,8 @@ int ttx_key(int key) {
     case KEY_YELLOW:
     case KEY_BLUE: {
         int idx = key == KEY_RED ? 0 : key == KEY_GREEN ? 1 : key == KEY_YELLOW ? 2 : 3;
-        const cJSON *l = cJSON_GetArrayItem(links, idx);
-        if (cJSON_IsString(l) && l->valuestring[0]) go(l->valuestring);
+        const char *l = ttx_color_page(idx, NULL);
+        if (l) go(l);
         else if (key == KEY_RED) step(-1);
         else if (key == KEY_GREEN) step(1);
         else if (key == KEY_YELLOW) go("100");

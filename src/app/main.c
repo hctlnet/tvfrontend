@@ -2901,6 +2901,17 @@ static int kodi_hbbtv_app(kodi_hbbtv *o) {
     return 1;
 }
 
+static int kodi_ttx(kodi_teletext *o) {
+    if (app.background || !ttx_visible()) return 0;
+    snprintf(o->page, sizeof(o->page), "%s", ttx_page());
+    for (int i = 0; i < 4; i++) {
+        const char *label, *p = ttx_color_page(i, &label);
+        snprintf(o->key[i].page, sizeof(o->key[i].page), "%s", p ? p : "");
+        snprintf(o->key[i].label, sizeof(o->key[i].label), "%s", label ? label : "");
+    }
+    return 1;
+}
+
 /* TV switched on (e.g. via Wake-on-LAN from Kore) and Kore asks within the
  * first KORE_RAISE_S seconds: bring TVF to the front if another app is
  * in front - once per power-on. State from the subscriptions to tvpower and
@@ -3373,7 +3384,7 @@ int main(int argc, char *argv[]) {
         snprintf(kc.pass, sizeof(kc.pass), "%s", tc.pass);
         static const kodi_actions ka = {kodi_channel, kodi_live_paused, kodi_tune,    kodi_step,
                                         kodi_stop,    kodi_key,         kodi_request, kodi_front,
-                                        kodi_tracks,  kodi_choose,      kodi_hbbtv_app};
+                                        kodi_tracks,  kodi_choose,      kodi_hbbtv_app, kodi_ttx};
         if (kc.http_port > 0 || kc.tcp_port > 0) {
             if (kodi_start(&kc, &ka, fetch_wake) != 0) mt_log("[app] Kodi remote (Kore) could not start");
             /* for kodi_request: watch the foreground app (and power on/off, below) */

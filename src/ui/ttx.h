@@ -26,6 +26,11 @@ int ttx_available(void);
 void ttx_open(void);
 void ttx_close(void);
 int ttx_visible(void);
+const char *ttx_page(void); /* the page on the screen, e.g. "100" */
+/* Where a colour key leads (0 = red ... 3 = blue): the page the broadcaster has set for it, *label = its text in
+ * row 24 or NULL. NULL = it has set none, then red and green go one page back and forward, yellow goes to page
+ * 100 and blue closes */
+const char *ttx_color_page(int i, const char **label);
 
 /* app_key; 1 = consumed (open: all keys) */
 int ttx_key(int key);
