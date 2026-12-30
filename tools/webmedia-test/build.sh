@@ -11,9 +11,14 @@
 set -e
 cd "$(dirname "$0")/../.."
 mkdir -p build/webmedia-test
-gcc -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
-    -Isrc/app -Isrc/core -Isrc/player -Ithird_party/cJSON \
-    -o build/webmedia-test/webmedia-test tools/webmedia-test/main.c tools/webmedia-test/fake_smp.c \
-    tools/webmedia-test/fake_cdm.c src/app/webmedia.c src/app/webdrm.c src/core/log.c third_party/cJSON/cJSON.c \
-    -lpthread
-echo "built: build/webmedia-test/webmedia-test"
+build() { # <name> <flags>: "-pc" is for the CDM of a PC, which returns video as pictures
+    gcc -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined $2 \
+        -Isrc/app -Isrc/core -Isrc/player -Ithird_party/cJSON \
+        -o build/webmedia-test/$1 tools/webmedia-test/main.c tools/webmedia-test/fake_smp.c \
+        tools/webmedia-test/fake_cdm.c src/app/webmedia.c src/app/webdrm.c src/core/log.c third_party/cJSON/cJSON.c \
+        -lpthread
+    echo "built: build/webmedia-test/$1"
+}
+build webmedia-test-pc -DTVF_LG_CDM=0 &
+build webmedia-test ""
+wait $!

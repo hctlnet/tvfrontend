@@ -32,6 +32,11 @@
 #define TVF_OWN_BROWSER 1
 #endif
 
+/* videos of pages can also go to the player of the TV, and there is its DRM service (hbbmedia.c, hbbdrm.c) */
+#ifndef TVF_TV_PLAYER
+#define TVF_TV_PLAYER 1
+#endif
+
 /* ---- the device ---- */
 
 /* the panel can be turned off; 0: the screen protection shows black */
@@ -59,6 +64,25 @@
 /* the actions volume and set_volume of the remote for a phone (kodi_actions) */
 #ifndef TVF_PHONE_VOLUME
 #define TVF_PHONE_VOLUME NULL, NULL
+#endif
+
+/* the browser for HbbTV (web_bundle in main.c): NULL = the package com.lsd.tvf.web next to TVF, otherwise a directory next
+ * to the program */
+#ifndef TVF_WEB_DIR
+#define TVF_WEB_DIR NULL
+#endif
+/* Who the device is for HbbTV pages (hbbtv_ua_device in main.c): NULL = the TV from LG that TVF runs on, otherwise vendor
+ * and model as in "Vendor; Model" */
+#ifndef TVF_UA_DEVICE
+#define TVF_UA_DEVICE NULL
+#endif
+#ifndef TVF_VERSION
+#define TVF_VERSION "" /* (the build of another system takes it from appinfo.json) */
+#endif
+/* The DRM modules are LG's variant of Chromium's and return samples for the secure path of the TV (cdm.cpp).
+ * 0: Chromium's own interface, samples ready to play; TVF_WIDEVINE is then the path of the library */
+#ifndef TVF_LG_CDM
+#define TVF_LG_CDM 1
 #endif
 
 /* ---- network ---- */

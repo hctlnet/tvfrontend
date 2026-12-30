@@ -40,6 +40,7 @@ struct smp_api {
     int64_t first_v, last_v, first_a, last_a; /* fed */
     int64_t ptd;
     int video;            /* the payload announces video */
+    int pictures;         /* ... as decoded pictures, which come in the order in which they are shown */
     int stuck, told;      /* does not start to play; has reported PLAYING */
     int unloading;        /* has been asked for its decoder */
     int64_t shows_at;     /* not before this time */
@@ -167,6 +168,7 @@ bool smp_api_load(smp_api *a, const char *payload, smp_event_fn cb, void *user) 
     a->loaded = 1;
     a->ptd = p ? atoll(p + 14) : 0;
     a->video = strstr(payload, "\"codec\":{\"video\"") != NULL;
+    a->pictures = strstr(payload, "\"decodedPictures\":true") != NULL;
     a->shows_at = mt_now_ns() + (getenv("DECODE_MS") ? atoll(getenv("DECODE_MS")) : 0) * MS;
     /* the picture size; here the upper limit from adaptiveStreaming */
     const char *mw = strstr(payload, "\"maxWidth\":"), *mh = strstr(payload, "\"maxHeight\":");
@@ -297,6 +299,7 @@ smp_feed_result smp_api_feed(smp_api *a, const void *data, unsigned size, int64_
             a->first_v = pts_ns;
             mt_log("[smp] first frame pts %.3f s", pts_ns / 1e9);
         }
+        if (a->pictures && pts_ns <= a->last_v) mt_log("[smp] picture OUT OF ORDER: %.3f after %.3f s", pts_ns / 1e9, a->last_v / 1e9);
         if (pts_ns > a->last_v) a->last_v = pts_ns;
         a->fv++;
     } else {

@@ -79,6 +79,7 @@
 #include <netdb.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/utsname.h>
 #include <ucontext.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1922,6 +1923,7 @@ static int cfg_int(const char *key) {
 
 /* who plays the videos of HbbTV pages */
 static hbbweb_player hbb_player(void) {
+    if (!TVF_TV_PLAYER) return HBBWEB_PLAYER_BROWSER;
     char v[16];
     cfg_get("web.media", v, sizeof(v));
     return !strcmp(v, "browser") ? HBBWEB_PLAYER_BROWSER : !strcmp(v, "tv") ? HBBWEB_PLAYER_TV : HBBWEB_PLAYER_AUTO;
@@ -2622,6 +2624,14 @@ static void web_bundle(const char *res, const char *want, char *out, size_t n) {
         }
         mt_log("[app] WebKit bundle %s missing", want);
     }
+    const char *dir = TVF_WEB_DIR;
+    if (dir) {
+        const char *end = strrchr(res, '/'); /* res = <where the program is>/res */
+        snprintf(out, n, "%.*s/%s", end ? (int) (end - res) : 0, res, dir);
+        snprintf(run, sizeof(run), "%.500s/run.sh", out);
+        mt_log("[app] WebKit bundle %s%s", out, access(run, R_OK) == 0 ? "" : " missing: no HbbTV");
+        return;
+    }
     /* res = <Apps>/com.lsd.tvf/res -> <Apps>/com.lsd.tvf.web/bundle */
     char apps[512];
     snprintf(apps, sizeof(apps), "%s", res);
@@ -2884,6 +2894,16 @@ static cJSON *read_json_file(const char *path) {
  * TVs without such a family (up to 2018) repeat the hardware version in its place.
  * *uhd: the panel is UHD ("panel_under_uhd" "0"), the TV decodes HEVC up to 2160p. */
 static void hbbtv_ua_device(char *out, size_t n, int *uhd, const char *mode) {
+    const char *own = TVF_UA_DEVICE;
+    if (own) {
+        /* not one of LG's TVs: its own name, unless the settings say otherwise */
+        SDL_DisplayMode dm;
+        *uhd = SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.h >= 2160;
+        if (mode && !strcmp(mode, "webos6")) snprintf(out, n, "HbbTV/1.5.1 (+DRM; LGE; webOS; WEBOS6.0; 1; ;)");
+        else if (mode && !strcmp(mode, "lg2024")) snprintf(out, n, "HbbTV/1.5.1 (+DRM; LGE; webOS; WEBOS23; 1; ;)");
+        else snprintf(out, n, "HbbTV/1.5.1 (+DRM; %s; " TVF_VERSION "; ; ;)", own);
+        return;
+    }
     char model[48] = "webOS", sw[48] = "WEBOS6.0", family[32] = "", hw[32] = "1", board[16] = "";
     int year = 0; /* model year, two digits */
     *uhd = 0;
@@ -3326,9 +3346,10 @@ int main(int argc, char *argv[]) {
         char uamode[16];
         cfg_get("hbbtv.ua", uamode, sizeof(uamode));
         hbbtv_ua_device(hbbua, sizeof(hbbua), &hc.uhd, uamode);
+        struct utsname un;
         snprintf(hc.user_agent, sizeof(hc.user_agent),
-                 "Mozilla/5.0 (Linux; armv7l) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 %s",
-                 hbbua);
+                 "Mozilla/5.0 (Linux; %.20s) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 %s",
+                 TVF_UA_DEVICE && uname(&un) == 0 ? un.machine : "armv7l", hbbua);
         mt_log("[hbbweb] User-Agent: %s%s", hc.user_agent, hc.uhd ? " (UHD panel: HEVC profiles)" : "");
         snprintf(hc.media_js, sizeof(hc.media_js), "%s/hbbtv/media.js", res);
         snprintf(hc.drm_js, sizeof(hc.drm_js), "%s/hbbtv/drm.js", res);

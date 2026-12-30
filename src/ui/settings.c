@@ -106,7 +106,7 @@ static const char *const TV_L[] = {N_("Unchanged"), N_("+2 steps"), N_("+4 steps
 static const char *const RH_V[] = {"app", "screen"};
 static const char *const RH_L[] = {N_("Show the app"), N_("Radio screen (RDS)")};
 static const char *const UA_V[] = {"auto", "webos6", "lg2024"};
-static const char *const UA_L[] = {N_("This TV"), N_("LG 2021 (webOS 6)"), N_("LG 2023 (webOS 23)")};
+static const char *const UA_L[] = {TVF_UA_DEVICE ? N_("This device") : N_("This TV"), N_("LG 2021 (webOS 6)"), N_("LG 2023 (webOS 23)")};
 /* player for the videos of the pages (hbbweb.h, hbbweb_player) */
 static const char *const VP_V[] = {"auto", "browser", "tv"};
 static const char *const VP_L[] = {N_("Automatic"), N_("Browser"), N_("Player of the TV")};
@@ -207,7 +207,7 @@ static void build_items(void) {
     add(T_TEXT, EGRESS_PROXY, N_("Fixed proxy"));
     if (TVF_OWN_BROWSER) {
         add_choice("hbbtv.ua", N_("Device identification"), UA_V, UA_L, 3);
-        add_choice("web.media", N_("Videos"), VP_V, VP_L, 3);
+        if (TVF_TV_PLAYER) add_choice("web.media", N_("Videos"), VP_V, VP_L, 3);
     }
     if (TVF_KORE) {
         add(T_HEADER, NULL, N_("Kodi remote (Kore)"));

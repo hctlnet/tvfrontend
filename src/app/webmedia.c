@@ -32,6 +32,7 @@
 #include "cJSON.h"
 #include "cdm.h"
 #include "log.h"
+#include "platform.h"
 #include "smp_api.h"
 #include "webdrm.h"
 
@@ -169,6 +170,10 @@ typedef struct wm_session {
     int64_t ready_at;  /* since when nothing has kept the pipeline from playing, 0 = something does */
     int stuck;         /* pipelines in a row that did not start although nothing kept them from it */
     char drm_ks[48];   /* key system of the loaded pipeline, "" = without DRM */
+    int decode;        /* the CDM returns the video of this pipeline as pictures only (cdm_decode) */
+    uint32_t decode_run;
+    int decode_over;   /* ... and has returned the last of them */
+    cdm_picture *pics; /* those that the pipeline has not taken yet */
     int64_t drm_note;  /* last "waiting for CDM/keys" message */
     uint64_t drm_errors;
     int64_t base, eos_pushed_at;
@@ -526,7 +531,7 @@ static void *reader_main(void *arg) {
                 if (it->crypto) {
                     st->drm = 1;
                     /* loaded without DRM (no hint in the caps): now reload with DRM */
-                    if (s->loads && !s->drm_ks[0] && !s->need_reload) {
+                    if (s->loads && (!s->drm_ks[0] || (!TVF_LG_CDM && st->video && !s->decode)) && !s->need_reload) {
                         s->need_reload = 1;
                         mt_log("[webmedia] %s: %s encrypted - new pipeline with DRM", s->key,
                                st->video ? "video" : "audio");
@@ -797,6 +802,7 @@ static int build_payload(wm_session *s, char *out, size_t cap) {
         (long long) (MARGIN_MS * MS + s->from - s->base));
     if (v && v->fps > 0) ADD(",\"videoFpsValue\":%d,\"videoFpsScale\":1", (int) (v->fps + 0.5));
     ADD("},\"format\":\"RAW\",\"provider\":\"%s\"", appid);
+    if (s->decode) ADD(",\"decodedPictures\":true"); /* (for smp_api of a PC) */
     if (aname && !strcmp(a->codec, "AAC"))
         ADD(",\"aacInfo\":{\"channels\":%d,\"profile\":%d,\"format\":\"adts\",\"frequency\":%g}", a->channels,
             a->aot ? a->aot : 2, a->rate / 1000.0);
@@ -1059,6 +1065,77 @@ static int svp_run(const char *drm_ks, int video, svp_job *j, item *it, char *wh
     return SVP_OK;
 }
 
+/* Unit -> the pictures that the CDM's decoder has ready now (without s->lock) */
+static int svp_decode(const char *drm_ks, uint32_t run, svp_job *j, const item *it, cdm_picture **out, char *why, size_t wn) {
+    tvf_cdm *c = j->sid[0] ? cdm_find_session(j->sid) : NULL;
+    if (!c && !it->crypto) c = cdm_find_system(drm_ks);
+    if (!c) {
+        snprintf(why, wn, "no session yet");
+        return SVP_WAIT;
+    }
+    j->cs.pts_us = it->pts / 1000;
+    int rc = cdm_decode(c, run, &j->cs, it->data, it->len, out);
+    cdm_unref(c);
+    if (!rc) return SVP_OK;
+    if (rc == 2) snprintf(why, wn, "no key");
+    else snprintf(why, wn, "DecryptAndDecodeFrame -> %d", rc);
+    return rc == 2 ? SVP_WAIT : SVP_FAIL;
+}
+
+static void add_pictures(wm_session *s, cdm_picture *p) {
+    cdm_picture **at = &s->pics;
+    while (*at) at = &(*at)->next;
+    *at = p;
+}
+
+/* a picture of the CDM into the pipeline (under s->lock): 1 = taken (or not needed), 0 = full */
+static int feed_picture(wm_session *s, wm_stream *st) {
+    cdm_picture *p = s->pics;
+    int64_t at = p->pts_us * 1000, pts = at - s->base + MARGIN_MS * MS;
+    int before = at + MS < s->from; /* the decoder needed it, but the page starts later */
+    smp_feed_result r = SMP_FEED_OK;
+    char reply[160] = "";
+    if (!before) {
+        smp_api *api = s->api;
+        s->pics = p->next; /* (nobody else feeds, but a FLUSH may come) */
+        p->next = NULL;
+        pthread_mutex_unlock(&s->lock);
+        r = smp_api_feed(api, p->data, p->len, pts, SMP_ES_VIDEO, reply, sizeof(reply));
+        pthread_mutex_lock(&s->lock);
+        p->next = s->pics;
+        s->pics = p;
+    }
+    if (r == SMP_FEED_FULL || r == SMP_FEED_PENDING) {
+        st->full_until = now_ns() + 10 * MS;
+        return 0;
+    }
+    if (r == SMP_FEED_ERROR) {
+        mt_log("[webmedia] %s: Feed(picture) error: %s", s->key, reply);
+        if (strstr(reply, "Unloading")) lose_decoder(s);
+    } else s->fed_any = 1;
+    s->pics = p->next;
+    p->next = NULL;
+    cdm_picture_free(p);
+    return 1;
+}
+
+/* The video is over: the pictures that the CDM's decoder still has */
+static void last_pictures(wm_session *s) {
+    cdm_picture *p = NULL;
+    char sid[sizeof(s->st[1]->last_sid)];
+    snprintf(sid, sizeof(sid), "%s", s->st[1] ? s->st[1]->last_sid : "");
+    uint32_t run = s->decode_run;
+    pthread_mutex_unlock(&s->lock);
+    tvf_cdm *c = cdm_find_session(sid); /* the one that has decoded the others */
+    if (c) {
+        cdm_decode(c, run, NULL, NULL, 0, &p);
+        cdm_unref(c);
+    }
+    pthread_mutex_lock(&s->lock);
+    add_pictures(s, p);
+    s->decode_over = 1;
+}
+
 /* Unit back to the head of the queue (under s->lock) */
 static void requeue(wm_stream *st, item *it, int64_t retry_ms) {
     it->next = st->qh;
@@ -1070,6 +1147,7 @@ static void requeue(wm_stream *st, item *it, int64_t retry_ms) {
 
 /* one unit into the decoder: 1 = taken (or discarded), 0 = full */
 static int feed_one(wm_session *s, wm_stream *st) {
+    if (st->video && s->pics) return feed_picture(s, st);
     item *it = take_head(st);
     int64_t pts = it->pts - s->base + MARGIN_MS * MS;
     smp_api *api = s->api;
@@ -1083,24 +1161,31 @@ static int feed_one(wm_session *s, wm_stream *st) {
     int prep = cdm ? svp_prepare(st, it, &job) : 1;
     char ks[48];
     snprintf(ks, sizeof(ks), "%s", s->drm_ks);
+    cdm_picture *pics = NULL;
+    int decode = video && s->decode;
+    uint32_t run = s->decode_run;
     pthread_mutex_unlock(&s->lock);
     int sv = SVP_OK;
     char why[192] = "";
     if (cdm) {
-        sv = prep ? svp_run(ks, video, &job, it, why, sizeof(why)) : SVP_FAIL;
+        sv = !prep    ? SVP_FAIL
+             : decode ? svp_decode(ks, run, &job, it, &pics, why, sizeof(why))
+                      : svp_run(ks, video, &job, it, why, sizeof(why));
         if (!prep) snprintf(why, sizeof(why), "crypto block broken");
         free(job.subs);
     }
-    if (sv == SVP_OK && !drop)
+    if (sv == SVP_OK && !drop && !decode)
         r = smp_api_feed(api, it->svp ? it->svp : it->data, it->svp ? it->svplen : it->len, pts,
                          video ? SMP_ES_VIDEO : SMP_ES_AUDIO, reply, sizeof(reply));
     pthread_mutex_lock(&s->lock);
     if (it->epoch != st->epoch) {
         /* WebKit has flushed the stream in the meantime (seek): the unit
          * belongs to the old position and must not get into the new queue */
+        cdm_picture_free(pics);
         item_free(it);
         return 1;
     }
+    add_pictures(s, pics);
     int64_t now = now_ns();
     if (sv == SVP_WAIT) {
         /* session/key not there yet (the page is fetching the licence) */
@@ -1214,10 +1299,13 @@ static void feed_loop(wm_session *s) {
         }
         /* next unit: the stream with the smallest PTS that is not full */
         wm_stream *pick = NULL;
+        int64_t pick_pts = 0;
         for (int i = 0; i < 2; i++) {
             wm_stream *st = s->st[i];
-            if (!s->in_pipe[i] || !open_stream(st) || !st->qh || st->full_until > now) continue;
-            if (!pick || st->qh->pts < pick->qh->pts) pick = st;
+            if (!s->in_pipe[i] || !open_stream(st) || st->full_until > now) continue;
+            if (!st->qh && !(i && s->pics)) continue;
+            int64_t pts = i && s->pics ? s->pics->pts_us * 1000 : st->qh->pts;
+            if (!pick || pts < pick_pts) pick = st, pick_pts = pts;
         }
         if (pick && (feed_one(s, pick) || s->need_reload)) continue;
         /* A pipeline that is told to play does so with its first picture. On webOS 4, one with a
@@ -1251,6 +1339,11 @@ static void feed_loop(wm_session *s) {
             any = 1;
             if (!st->eos || st->qh) all_eos = 0;
             if (st->last_end != NO_TIME && (end == NO_TIME || st->last_end > end)) end = st->last_end;
+        }
+        if (any && all_eos && !s->eos_pushed && s->decode && (s->pics || !s->decode_over)) {
+            if (!s->decode_over) last_pictures(s);
+            else timed_wait(&s->cond, &s->lock, 10); /* the pipeline is full */
+            continue;
         }
         if (any && all_eos && !s->eos_pushed) {
             pthread_mutex_unlock(&s->lock);
@@ -1331,6 +1424,12 @@ static void *feeder_main(void *arg) {
         s->need_reload = 0;
         for (int i = 0; i < 2; i++)
             if (s->st[i]) s->st[i]->in_epoch = s->in_pipe[i];
+        static uint32_t runs;
+        s->decode = !TVF_LG_CDM && s->drm_ks[0] && s->in_pipe[1] && s->st[1]->drm;
+        s->decode_run = __atomic_add_fetch(&runs, 1, __ATOMIC_RELAXED);
+        s->decode_over = 0;
+        cdm_picture_free(s->pics);
+        s->pics = NULL;
         char payload[4096];
         cbctx *ctx = calloc(1, sizeof(*ctx));
         if (!ctx || build_payload(s, payload, sizeof(payload)) != 0) {
@@ -1386,6 +1485,8 @@ static void *feeder_main(void *arg) {
         s->taken = 0;
     }
     if (s->api) put_api(s);
+    cdm_picture_free(s->pics);
+    s->pics = NULL;
     s->finished = 1;
     pthread_mutex_unlock(&s->lock);
     mt_log("[webmedia] session %s ended", s->key);
