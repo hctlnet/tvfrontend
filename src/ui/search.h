@@ -32,5 +32,7 @@ void search_on_found(cJSON *msg);
 
 /* app_key (keys.h); 1 = consumed (open: all keys) */
 int search_key(int key);
+/* what is typed on a real keyboard (osk_typed), NULL = nothing; 1 = a text is being entered here */
+int search_type(const char *s);
 int search_pointer(int ev, int x, int y);
 void search_wheel(int dir);

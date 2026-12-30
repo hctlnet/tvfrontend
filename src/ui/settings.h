@@ -70,5 +70,7 @@ int settings_restart_due(void);
 /* keys (app_key from keys.h); open: consumes everything, also repeats of
  * the arrow keys */
 int settings_key(int key);
+/* what is typed on a real keyboard (osk_typed), NULL = nothing; 1 = a text is being entered here */
+int settings_type(const char *s);
 int settings_pointer(int ev, int x, int y);
 void settings_wheel(int dir);

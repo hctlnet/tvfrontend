@@ -47,5 +47,7 @@ int osk_pointer(osk *k, int ev, int x, int y);
 /* type a text, take the last character back (for keys of the remote) */
 void osk_type(osk *k, const char *s);
 void osk_delete(osk *k);
+/* from a real keyboard: a text, "\b" = the last character back, "\n" = done; what it did, as osk_key */
+int osk_typed(osk *k, const char *s);
 /* the last key of its row is chosen (what is beside the keyboard comes next) */
 int osk_at_end(const osk *k);

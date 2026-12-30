@@ -411,6 +411,12 @@ static void recent_key(int key) {
     render();
 }
 
+int search_type(const char *s) {
+    if (!vis || !typing || in_recent) return 0;
+    if (s) typed(osk_typed(&kb, s));
+    return 1;
+}
+
 int search_key(int key) {
     if (!vis) return 0;
     if (key == KEY_GREEN) {

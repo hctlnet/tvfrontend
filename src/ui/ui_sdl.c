@@ -20,11 +20,17 @@ static uint8_t *g_fb;
 static int g_w, g_h;
 static lv_display_t *g_disp;
 static SDL_Texture *g_layer; /* layer below LVGL (HbbTV page), NULL = none */
+static const ui_under *g_under; /* the picture, where the system has no plane for it (else NULL) */
 
-void ui_compose(void) {
+/* everything into the window, not shown yet */
+static void draw_all(void) {
     SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 0);
     SDL_RenderClear(g_ren);
-    if (g_layer) {
+    if (g_under) {
+        g_under->draw();
+        if (g_layer) SDL_RenderCopy(g_ren, g_layer, NULL, NULL); /* (blended, see ui_set_layer) */
+        SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_BLEND);
+    } else if (g_layer) {
         /* premultiplied: copy (alpha too), blend LVGL on top */
         SDL_RenderCopy(g_ren, g_layer, NULL, NULL);
         SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_BLEND);
@@ -32,11 +38,21 @@ void ui_compose(void) {
         SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_NONE); /* take over alpha */
     }
     SDL_RenderCopy(g_ren, g_tex, NULL, NULL);
+}
+
+void ui_compose(void) {
+    draw_all();
     SDL_RenderPresent(g_ren);
 }
 
+void ui_set_under(const ui_under *u) { g_under = u; }
+
 void ui_set_layer(SDL_Texture *t) {
     g_layer = t;
+    if (t && g_under) /* premultiplied, over the picture */
+        SDL_SetTextureBlendMode(t, SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                                                              SDL_BLENDOPERATION_ADD, SDL_BLENDFACTOR_ONE,
+                                                              SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD));
     ui_compose();
 }
 
@@ -102,7 +118,11 @@ int ui_init(SDL_Renderer *ren, int w, int h, const char *res_dir) {
     return 0;
 }
 
-uint32_t ui_frame(void) { return lv_timer_handler(); }
+uint32_t ui_frame(void) {
+    uint32_t wait = lv_timer_handler();
+    if (g_under && g_under->fresh()) ui_compose();
+    return wait;
+}
 
 int ui_screenshot_send(const char *hostport) {
     char host[64];
@@ -115,13 +135,9 @@ int ui_screenshot_send(const char *hostport) {
     uint8_t *rgba = malloc(npx * 4);
     if (!rgba) return -1;
     int done = 0;
-    if (g_layer) {
-        /* with a layer (HbbTV): read the composed image from the window */
-        SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 0);
-        SDL_RenderClear(g_ren);
-        SDL_RenderCopy(g_ren, g_layer, NULL, NULL);
-        SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_BLEND);
-        SDL_RenderCopy(g_ren, g_tex, NULL, NULL);
+    if (g_layer || g_under) {
+        /* with a layer (HbbTV) or the picture: read the composed image from the window */
+        draw_all();
         done = SDL_RenderReadPixels(g_ren, NULL, SDL_PIXELFORMAT_ABGR8888, rgba, g_w * 4) == 0;
         SDL_RenderPresent(g_ren);
     }

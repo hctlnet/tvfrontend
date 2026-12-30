@@ -7,6 +7,7 @@
 #include "flac_pcm.h"
 #include "mpa_pcm.h"
 #include "log.h"
+#include "platform.h"
 #include "smp_api.h"
 #include "ts.h"
 #include "tsmux.h"
@@ -863,7 +864,7 @@ static void on_pmt(void *user, const ts_pmt *pmt) {
     b->vcodec = vi >= 0 ? pmt->es[vi].codec : ES_NONE;
     b->apid = apid;
     b->acodec = b->apid >= 0 ? pmt->es[ai].codec : ES_NONE;
-    b->ts_out = !b->radio && b->vcodec == ES_MPEG2V;
+    b->ts_out = TVF_VIDEO_PLANE && !b->radio && b->vcodec == ES_MPEG2V;
     b->pcm_mode = !b->ts_out && ((b->acodec == ES_MPA && !strcasecmp(b->mpa_name, "pcm")) || b->acodec == ES_FLAC);
     b->maxw = b->cfg_maxw > 0 ? b->cfg_maxw : (b->vcodec == ES_HEVC ? 3840 : 1920);
     b->maxh = b->cfg_maxh > 0 ? b->cfg_maxh : (b->vcodec == ES_HEVC ? 2160 : 1080);
@@ -2227,7 +2228,7 @@ player *player_create(const char *p) {
 
 int player_use_acb(player *b) {
     int ok = smp_api_acb_enable(b->app_id, &b->acb_opts);
-    if (ok && !b->mpa_given && strcmp(b->mpa_name, "pcm")) {
+    if (ok && TVF_VIDEO_PLANE && !b->mpa_given && strcmp(b->mpa_name, "pcm")) {
         snprintf(b->mpa_name, sizeof(b->mpa_name), "pcm");
         mt_log("[player] webOS 4 (ACB): MP2 decoded by TVF (pcm)");
     }

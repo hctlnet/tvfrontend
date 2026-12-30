@@ -43,6 +43,24 @@
 #define TVF_FULL_REMOTE 1
 #endif
 
+/* the picture is in a plane of its own behind the window, and the system scales it. 0: smp_api draws it into the window
+ * (ui_set_under in ui_sdl.h) */
+#ifndef TVF_VIDEO_PLANE
+#define TVF_VIDEO_PLANE 1
+#endif
+/* flags of SDL for the window */
+#ifndef TVF_WINDOW_FLAGS
+#define TVF_WINDOW_FLAGS (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_SHOWN)
+#endif
+/* called with the window and its renderer once they are there; anything but 0 ends TVF */
+#ifndef TVF_WINDOW_READY
+#define TVF_WINDOW_READY(win, ren) 0
+#endif
+/* the actions volume and set_volume of the remote for a phone (kodi_actions) */
+#ifndef TVF_PHONE_VOLUME
+#define TVF_PHONE_VOLUME NULL, NULL
+#endif
+
 /* ---- network ---- */
 
 /* two descriptors: what is written to the second wakes a poll() that waits for the first along with sockets */
@@ -59,6 +77,9 @@
  * create a file there). */
 #ifndef TVF_DATA_DIR
 #define TVF_DATA_DIR "/media/developer/temp/com.lsd.tvf"
+#endif
+#ifndef TVF_LOG_FILE
+#define TVF_LOG_FILE "/tmp/tvf.log"
 #endif
 /* called with the path after the settings file was written */
 #ifndef TVF_PREFS_WRITTEN

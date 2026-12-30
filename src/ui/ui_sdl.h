@@ -31,6 +31,14 @@ uint32_t ui_frame(void);
  * on top instead of copying its alpha. */
 void ui_set_layer(SDL_Texture *t);
 
+/* A system without a video plane behind the window draws the picture here, below everything else. NULL (webOS): none.
+ * Both in the main thread. */
+typedef struct {
+    int (*fresh)(void); /* in every pass: 1 = there is a new picture, compose the window */
+    void (*draw)(void); /* into the window, which is black */
+} ui_under;
+void ui_set_under(const ui_under *u);
+
 /* recompose the window (layer + LVGL) and show it - after a new frame
  * of the layer */
 void ui_compose(void);
