@@ -13,6 +13,33 @@
  */
 #pragma once
 
+/* a sound track or a subtitle, as the yellow selection lists them */
+typedef struct {
+    char name[96];
+    char lang[4], codec[8]; /* "" = unknown; subtitles have no codec */
+    int channels;           /* 0 = unknown */
+    int http;               /* only over HTTP: with it no timeshift, teletext, subtitles and HbbTV */
+} kodi_track;
+
+/* the HbbTV app that is on the screen */
+typedef struct {
+    char url[1024]; /* of its page, without query and fragment */
+    char title[96]; /* "" = unknown */
+    /* what a key does if it comes now, one bit per kodi_key_group: goes to the page, or TVF acts on it */
+    unsigned page, tvf;
+} kodi_hbbtv;
+enum kodi_key_group {
+    KODI_RED,
+    KODI_GREEN,
+    KODI_YELLOW,
+    KODI_BLUE,
+    KODI_NAVIGATION, /* the arrows, OK and Back */
+    KODI_NUMERIC,
+    KODI_INFO,
+    KODI_VCR, /* the player keys */
+    KODI_KEY_GROUPS
+};
+
 typedef struct {
     int (*channel)(void);     /* current channel, 0 = none */
     int (*live_paused)(void); /* live paused (timeshift) */
@@ -22,6 +49,10 @@ typedef struct {
     void (*key)(int app_key); /* key as if from the remote control */
     void (*request)(void);    /* a request from Kore arrived (including the polling every few s) */
     void (*front)(void);      /* zapping/recording from Kore: bring TVF to the foreground */
+    /* sound tracks (subs 0) or subtitles (subs 1) to choose from; *current = the chosen one, -1 = none */
+    int (*tracks)(int subs, kodi_track *out, int max, int *current);
+    int (*choose)(int subs, int i); /* one of them, subtitles: -1 = off. 0 = there is no such */
+    int (*hbbtv)(kodi_hbbtv *out);  /* 0 = no app is on the screen */
 } kodi_actions;
 
 typedef struct {

@@ -1384,6 +1384,63 @@ static cJSON *active_players(void) {
     return a;
 }
 
+#define MAX_TRACKS 64
+
+static cJSON *track_json(const kodi_track *t, int i, int subs) {
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "index", i);
+    cJSON_AddStringToObject(o, "name", t->name);
+    cJSON_AddStringToObject(o, "language", t->lang);
+    if (subs) return o;
+    /* never empty: clients tell by it that the track can be chosen */
+    cJSON_AddStringToObject(o, "codec", t->codec[0] ? t->codec : "unknown");
+    cJSON_AddNumberToObject(o, "channels", t->channels);
+    if (t->http) cJSON_AddTrueToObject(o, "http");
+    return o;
+}
+
+/* all of them (current 0) or the chosen one. Without one it is what Kodi answers for the sound, and
+ * null for the subtitles */
+static cJSON *tracks_json(int subs, int current) {
+    static kodi_track t[MAX_TRACKS];
+    int cur, n = act.tracks(subs, t, MAX_TRACKS, &cur);
+    if (current && cur >= 0 && cur < n) return track_json(&t[cur], cur, subs);
+    if (current) return subs ? cJSON_CreateNull() : cJSON_CreateObject();
+    cJSON *a = cJSON_CreateArray();
+    for (int i = 0; i < n; i++) cJSON_AddItemToArray(a, track_json(&t[i], i, subs));
+    return a;
+}
+
+static cJSON *choose_track(const cJSON *params, int subs, rpc_err *e) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(params, subs ? "subtitle" : "stream");
+    int i = cJSON_IsNumber(v) && v->valuedouble >= 0 && v->valuedouble < MAX_TRACKS ? (int) v->valuedouble : -1;
+    int off = subs && cJSON_IsString(v) && !strcmp(v->valuestring, "off");
+    if ((i < 0 && !off) || !act.choose(subs, i))
+        return fail(e, -32602, subs ? "Subtitle not found" : "Audio stream not found");
+    return cJSON_CreateString("OK");
+}
+
+/* not one of Kodi's: what the keys do while an HbbTV app is on the screen */
+static cJSON *tvf_state(void) {
+    static const char *const names[KODI_KEY_GROUPS] = {"red",        "green",   "yellow", "blue",
+                                                       "navigation", "numeric", "info",   "vcr"};
+    static kodi_hbbtv h;
+    cJSON *r = cJSON_CreateObject();
+    if (!act.hbbtv(&h)) {
+        cJSON_AddNullToObject(r, "hbbtv");
+        return r;
+    }
+    cJSON *o = cJSON_AddObjectToObject(r, "hbbtv");
+    cJSON_AddStringToObject(o, "url", h.url);
+    if (h.title[0]) cJSON_AddStringToObject(o, "title", h.title);
+    cJSON *page = cJSON_AddArrayToObject(o, "keys"), *tvf = cJSON_AddArrayToObject(o, "tvf");
+    for (int i = 0; i < KODI_KEY_GROUPS; i++) {
+        if (h.page >> i & 1) cJSON_AddItemToArray(page, cJSON_CreateString(names[i]));
+        else if (h.tvf >> i & 1) cJSON_AddItemToArray(tvf, cJSON_CreateString(names[i]));
+    }
+    return r;
+}
+
 static cJSON *player_properties(const cJSON *params) {
     uint32_t rnum = 0;
     double pos = 0, dur = 0;
@@ -1410,21 +1467,15 @@ static cJSON *player_properties(const cJSON *params) {
         else if (!strcmp(k, "playlistid") || !strcmp(k, "position")) cJSON_AddNumberToObject(r, k, -1);
         else if (!strcmp(k, "repeat")) cJSON_AddStringToObject(r, k, "off");
         else if (!strcmp(k, "canseek") || !strcmp(k, "canchangespeed")) cJSON_AddBoolToObject(r, k, what == 2);
-        else if (!strcmp(k, "currentsubtitle")) cJSON_AddNullToObject(r, k);
-        else if (!strcmp(k, "subtitles")) cJSON_AddItemToObject(r, k, cJSON_CreateArray());
-        else if (!strcmp(k, "currentaudiostream") || !strcmp(k, "audiostreams")) {
-            cJSON *s = cJSON_CreateObject();
-            cJSON_AddNumberToObject(s, "index", 0);
-            cJSON_AddStringToObject(s, "name", "Default");
-            cJSON_AddStringToObject(s, "language", "");
-            cJSON_AddStringToObject(s, "codec", "");
-            if (k[0] == 'c') cJSON_AddItemToObject(r, k, s);
-            else {
-                cJSON *a = cJSON_AddArrayToObject(r, k);
-                cJSON_AddItemToArray(a, s);
-            }
-        } else if (!strncmp(k, "can", 3) || !strcmp(k, "shuffled") || !strcmp(k, "partymode") ||
-                   !strcmp(k, "subtitleenabled"))
+        else if (!strcmp(k, "audiostreams") || !strcmp(k, "currentaudiostream"))
+            cJSON_AddItemToObject(r, k, tracks_json(0, k[0] == 'c'));
+        else if (!strcmp(k, "subtitles") || !strcmp(k, "currentsubtitle"))
+            cJSON_AddItemToObject(r, k, tracks_json(1, k[0] == 'c'));
+        else if (!strcmp(k, "subtitleenabled")) {
+            int cur;
+            act.tracks(1, NULL, 0, &cur);
+            cJSON_AddBoolToObject(r, k, cur >= 0);
+        } else if (!strncmp(k, "can", 3) || !strcmp(k, "shuffled") || !strcmp(k, "partymode"))
             cJSON_AddBoolToObject(r, k, 0);
     }
     return r;
@@ -1613,6 +1664,7 @@ static cJSON *introspect(void) {
         "JSONRPC.Ping", "JSONRPC.Version", "JSONRPC.GetConfiguration", "JSONRPC.Introspect", "JSONRPC.Permission",
         "Application.GetProperties", "Player.GetActivePlayers", "Player.GetProperties", "Player.GetItem",
         "Player.Open", "Player.GoTo", "Player.Stop", "Player.PlayPause", "Player.SetSpeed", "Player.Seek",
+        "Player.SetAudioStream", "Player.SetSubtitle", "TVF.GetState",
         "PVR.GetChannelGroups", "PVR.GetChannels", "PVR.GetChannelDetails", "PVR.GetBroadcasts",
         "PVR.GetBroadcastDetails", "PVR.GetRecordings", "PVR.GetRecordingDetails", "PVR.GetTimers",
         "PVR.GetTimerDetails", "PVR.AddTimer", "PVR.DeleteTimer", "PVR.ToggleTimer", "PVR.Record",
@@ -1702,6 +1754,9 @@ static cJSON *dispatch(const char *m, const cJSON *p, rpc_err *e) {
     if (!strcmp(m, "Player.PlayPause")) return play_pause(p, 0);
     if (!strcmp(m, "Player.SetSpeed")) return play_pause(p, 1);
     if (!strcmp(m, "Player.Seek")) return seek(p, e);
+    if (!strcmp(m, "Player.SetAudioStream")) return choose_track(p, 0, e);
+    if (!strcmp(m, "Player.SetSubtitle")) return choose_track(p, 1, e);
+    if (!strcmp(m, "TVF.GetState")) return tvf_state();
     if (!strcmp(m, "Playlist.GetItems")) return empty_list("items");
     if (!strcmp(m, "Playlist.GetPlaylists"))
         return cJSON_Parse("[{\"playlistid\":0,\"type\":\"audio\"},{\"playlistid\":1,\"type\":\"video\"},"
@@ -1777,12 +1832,18 @@ static int read_only(const char *m) {
            !strcmp(m, "JSONRPC.Introspect");
 }
 
+/* there was a request other than TVF.GetState. A phone asks for that all the time, which is no reason for
+ * TVF to come to the front */
+static int asked;
+
 static cJSON *handle_one(cJSON *req, uint32_t cid, int tcp, int ro, int batch) {
     const char *method = pstr(req, "method");
     const cJSON *id = cJSON_GetObjectItemCaseSensitive(req, "id");
     cJSON *params = cJSON_GetObjectItemCaseSensitive(req, "params");
     if (cJSON_IsObject(params)) tidy_properties(params);
-    if (strcmp(method, "JSONRPC.Ping") && strncmp(method, "Player.GetProperties", 20) &&
+    int state = !strcmp(method, "TVF.GetState");
+    if (!state) asked = 1;
+    if (!state && strcmp(method, "JSONRPC.Ping") && strncmp(method, "Player.GetProperties", 20) &&
         strcmp(method, "Player.GetActivePlayers"))
         mt_log("[kodi] %s", method);
     rpc_err e = {0, ""};
@@ -1972,7 +2033,8 @@ void kodi_poll(void) {
         any = 1;
         work_step();
     }
-    if (any && act.request) act.request();
+    if (asked && act.request) act.request();
+    asked = 0;
     trusted_save();
     watch_state();
 }

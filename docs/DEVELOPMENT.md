@@ -570,6 +570,25 @@ or cancel recordings and series (PVR.AddTimer/DeleteTimer/ToggleTimer/Record, re
 from tvh), and the remote pad/keys (`Input.*`, `Input.ExecuteAction`: arrows, OK,
 back, info, colour keys, digits, channel ±).
 
+Sound and subtitles: `Player.GetProperties` lists the sound tracks (`audiostreams`,
+`currentaudiostream`) and the subtitles (`subtitles`, `currentsubtitle`, `subtitleenabled`)
+under the names of the yellow selection, and `Player.SetAudioStream` (`stream`: index) and
+`Player.SetSubtitle` (`subtitle`: index or `"off"`) choose one as that selection does, remembered
+for the channel. A track with `"http": true` comes without timeshift, teletext, subtitles and
+HbbTV. The lists are empty while TVF is in the background and while a video of an HbbTV app has
+the TV picture off.
+
+`TVF.GetState` is not one of Kodi's calls. It tells a remote what its keys do while an HbbTV app is
+on the screen, and answers `{"hbbtv": null}` when there is none:
+
+    {"hbbtv": {"url": "http://…/index.html", "title": "…", "keys": ["red"],
+               "tvf": ["green", "yellow", "blue", "navigation", "numeric", "info", "vcr"]}}
+
+`url` is the address of the page without its query, `title` the name of the app in the AIT (left
+out if it has none). A key of a group in `keys` goes to the page if it is pressed now, and TVF
+itself acts on those in `tvf`; one that is in neither does nothing. A remote can ask every few
+seconds: the call is not logged and does not bring TVF to the front.
+
 Home Assistant uses the same interface (Kodi integration, or plain JSON-RPC over
 HTTP): `Player.Open` with `{"item":{"channelid":<channel number>}}` switches
 channels and brings TVF to the front, `Player.Stop`, `Input.*` and the other calls
@@ -776,6 +795,7 @@ read-only by `mkgrid.py`/`mkrecs.py` from a running TVF's Kodi JSON-RPC, `TVF_KO
 | `tools/rdstest.c` | Check the RDS part on a PC: label, TP/TA and slides of the RDS streams of a TS file |
 | `tools/tatest.c` | Check when a traffic announcement switches the station and back (`src/app/ta.c`) |
 | `tools/relaytest.c` | Check on a PC what the relay hands out, to whom, and where an answer ends (`src/net/relay.c`) |
+| `tools/koditest.c` | Check on a PC the sound tracks, the subtitles and `TVF.GetState` over the Kodi interface (`src/app/kodi.c`) |
 | `tools/mpdtimetest.c` | Check on a PC which DASH manifests get a start time (`src/net/mpdtime.c`) |
 | `tools/cdmtest.cpp` | Check on a PC how the CDM host works with a Widevine library like the one of webOS 4 (`src/app/cdm.cpp`) |
 | `tools/uitest` | Render the UI on a PC (PNG), without SDL/TV |

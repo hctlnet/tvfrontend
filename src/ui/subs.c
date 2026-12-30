@@ -316,6 +316,7 @@ static void on_dvb_list(void *user, int status, const char *body, size_t len) {
         int t = (int) jnum(s, "type");
         snprintf(o->label, sizeof(o->label), _("Subtitles %s%s (DVB)"), lang_name(jstr(s, "lang")),
                  t >= 0x20 && t <= 0x25 ? _(" (hard of hearing)") : "");
+        snprintf(o->lang, sizeof(o->lang), "%s", jstr(s, "lang"));
     }
     cJSON_Delete(j);
     lists_done();
@@ -337,6 +338,7 @@ static void on_ttx_list(void *user, int status, const char *body, size_t len) {
         const char *lang = pi ? jstr(pi, "lang") : "";
         snprintf(o->label, sizeof(o->label), _("Subtitles %s%s (teletext)"), lang[0] ? lang_name(lang) : p->valuestring,
                  pi && (int) jnum(pi, "type") == 5 ? _(" (hard of hearing)") : "");
+        snprintf(o->lang, sizeof(o->lang), "%s", lang);
     }
     cJSON_Delete(j);
     lists_done();

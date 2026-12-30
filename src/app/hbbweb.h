@@ -101,6 +101,12 @@ int hbbweb_open_given(int channel, const char *json, const char *rewrites);
 /* does the visible app take this key (app_key, according to the keyset)? */
 int hbbweb_takes(int key);
 
+/* does Red get to the visible app if it is pressed now? Also through hbbweb_open() */
+int hbbweb_takes_red(void);
+
+/* the visible app: the address of its page and its name ("" = unknown). 0 = none is visible */
+int hbbweb_app(const char **url, const char **name);
+
 /* the app is visible and has the keys (hbbweb_set_keys_first) */
 int hbbweb_active(void);
 

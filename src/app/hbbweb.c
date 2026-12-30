@@ -97,6 +97,7 @@ static struct {
     uint32_t lists_at;             /* time of the next comparison */
     int focus;        /* the page has the input focus, -1 = not known */
     int pointer;      /* page is operated by pointer (keyset.supportsPointer) */
+    char page[URL_MAX]; /* address of its page, once that has loaded */
     double ptr_x, ptr_y; /* last pointer position in the page, < 0 unknown */
     int fresh;        /* the image is one of this app */
     int layer;        /* image is placed in the UI */
@@ -873,6 +874,15 @@ int hbbweb_takes(int key) {
     return vk && has_keys() && wants(vk);
 }
 
+int hbbweb_takes_red(void) { return S.loaded && hbbweb_visible() && wants(403); }
+
+int hbbweb_app(const char **url, const char **name) {
+    if (!S.running || !hbbweb_visible()) return 0;
+    *url = S.page;
+    *name = S.app.name;
+    return 1;
+}
+
 int hbbweb_key(int key) {
     if (key == KEY_EXIT && S.running && S.app.shown && !V.moved) { /* always the terminal's (table 12) */
         hbbweb_close("Exit");
@@ -1252,6 +1262,7 @@ static void on_event(const cJSON *ev) {
         mt_log("[hbbweb] loaded %s (%d)", jstr(ev, "url") ? jstr(ev, "url") : "", status);
         if (!S.running) return;
         if (S.starting) take_over();
+        snprintf(S.page, sizeof(S.page), "%s", jstr(ev, "url") ? jstr(ev, "url") : "");
         /* An app whose first page is an error page has not loaded. Later, an error without a page
          * would leave the viewer with an invisible one that takes the keys. This is also how the
          * relay reports that it cannot reach the server */
