@@ -1097,18 +1097,32 @@ static void head(const char *name, const char *sub, const char *c1, const char *
     skin_str(v, "h.c3", c3);
 }
 
+const char *server_hint_of(const skin_view *x, int key) {
+    return skin_get(x, key == KEY_RED      ? COLOR_HINT("red")
+                       : key == KEY_GREEN  ? COLOR_HINT("green")
+                       : key == KEY_YELLOW ? COLOR_HINT("yellow")
+                                           : COLOR_HINT("blue"));
+}
+void server_foot(skin_view *x, const char *text) {
+    int menu = !TVF_FULL_REMOTE && (server_hint_of(x, KEY_RED)[0] || server_hint_of(x, KEY_GREEN)[0] ||
+                                    server_hint_of(x, KEY_YELLOW)[0] || server_hint_of(x, KEY_BLUE)[0]);
+    skin_fmt(x, "foot", "%s%s%s", text, menu ? "  \xC2\xB7  " : "", menu ? _("Hold OK: menu") : "");
+}
+
 static void hints(const char *ok, const char *red, const char *green, const char *yellow, const char *blue) {
+    char t[256];
     if (in_secs) { /* (the keys are in the list of the areas) */
-        skin_str(v, "foot", cur == V_DISH ? _("Up/down section  \xC2\xB7  OK stored places  \xC2\xB7  Back close")
-                                          : _("Up/down section  \xC2\xB7  OK or right into it  \xC2\xB7  Back close"));
+        snprintf(t, sizeof(t), "%s", cur == V_DISH ? _("Up/down section  \xC2\xB7  OK stored places  \xC2\xB7  Back close")
+                                                   : _("Up/down section  \xC2\xB7  OK or right into it  \xC2\xB7  Back close"));
         red = green = yellow = blue = "";
     } else {
-        skin_fmt(v, "foot", "%s%s%s", ok, ok[0] ? "  \xC2\xB7  " : "", _("Back"));
+        snprintf(t, sizeof(t), "%s%s%s", ok, ok[0] ? "  \xC2\xB7  " : "", _("Back"));
     }
-    skin_str(v, "k.red", red);
-    skin_str(v, "k.green", green);
-    skin_str(v, "k.yellow", yellow);
-    skin_str(v, "k.blue", blue);
+    skin_str(v, COLOR_HINT("red"), red);
+    skin_str(v, COLOR_HINT("green"), green);
+    skin_str(v, COLOR_HINT("yellow"), yellow);
+    skin_str(v, COLOR_HINT("blue"), blue);
+    server_foot(v, t);
 }
 
 static const char *filter_name(void) {
@@ -2347,6 +2361,9 @@ void server_front(int on) {
 }
 
 int server_visible(void) { return vis; }
+const char *server_color_hint(int key) {
+    return !vis || q.pending ? "" : spectrum_visible() ? spectrum_color_hint(key) : server_hint_of(v, key);
+}
 int server_measuring(void) {
     return vis && (spectrum_live() || cur == V_SIGNAL || (cur == V_SETUP && setup_turning()) || (cur == V_DISH && dish_get()->turning) || align_running());
 }

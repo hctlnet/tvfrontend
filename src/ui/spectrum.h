@@ -25,3 +25,4 @@ int spectrum_key(int key);
 int spectrum_pointer(int ev, int x, int y);
 void spectrum_wheel(int dir);
 void spectrum_note(const char *text); /* until the next key */
+const char *spectrum_color_hint(int key); /* as server_color_hint() */

@@ -256,7 +256,8 @@ its group or of the page), `lcn`, `name`, `provider`, `kind`, `hbbtv`, `mux`,
 `network`, `facts` (the last ones in one line), `langs`, `ca`, `enc`
 (encrypted), `channel` (a channel has it). List `groups` (kind `group`, the
 selection window): `label`, `n`, `sel`, `cur`. `params`: `rows` (at most 16,
-default 10).
+default 10). The key hints are texts in a layout of their own,
+`list_keys.json`, because systems whose remotes have no coloured keys have another.
 
 Search in the guide (`search.json`): `typing` (the keyboard is shown, else what was
 found), `text` (with a mark at its end while it is typed), `all` (it looks in all the
@@ -336,6 +337,9 @@ Spectrum (`spectrum.json`): `title`, `state`, `run`, `run.text`, `run.sub`, `run
 `k.blue`, `d1`, `d2`, `d3`; `graphs` (both polarisations, in the boxes `graph.H` and
 `graph.V`) or `live` (the live view, in the box `graph.live`) with `lv.cn`,
 `lv.cn_u`, `lv.best`, `lv.level`, `lv.peak`, `lv.lock`, `lv.locked`, `lv.window`.
+
+With a remote without coloured keys, the `k.*` of these two pages stay empty, and `foot`
+says that holding OK opens the menu with these actions.
 
 What the code draws into a box itself (graphs, the dish) takes the skin's `colors`
 `text`, `dim`, `accent`, `good`, `weak`, `bad` and `hint`. The layouts use the styles
